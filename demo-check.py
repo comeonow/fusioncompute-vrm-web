@@ -20,7 +20,8 @@ for _stream in (sys.stdout, sys.stderr):
 
 ROOT = Path(__file__).resolve().parent
 REQUIRED = ["server.py", "templates.py", "static/app.js", "static/style.css",
-            "README.md", "start-windows.bat", "start-mac-linux.sh"]
+            "README.md", "start-windows.bat", "start-mac-linux.sh",
+            "requirements.txt", "LICENSE"]
 PORT = 18765
 
 
@@ -34,8 +35,11 @@ def main():
     results.append(check(f"Python 版本 {sys.version.split()[0]}",
                          sys.version_info >= (3, 9), "請裝 Python 3.9 或以上"))
     try:
-        import requests  # noqa: F401
-        results.append(check("requests module 已安裝", True))
+        import requests
+        ver = tuple(int(x) for x in requests.__version__.split(".")[:2])
+        results.append(check("requests module 已安裝（>=2.31）",
+                             ver >= (2, 31),
+                             "行 pip install -U requests 再試"))
     except ImportError:
         results.append(check("requests module 已安裝", False,
                              "行 pip install requests 再試"))
@@ -71,8 +75,8 @@ def main():
         results.append(check("後端啟動 + health", bool(health and health.get("ok")),
                              f"port {PORT} 可能被佔用，關咗舊視窗再試"))
         results.append(check(
-            "版本係 1.17（唔係舊版 server 喺度回應）",
-            bool(health and health.get("version") == "1.17"),
+            "版本係 1.18（唔係舊版 server 喺度回應）",
+            bool(health and health.get("version") == "1.18"),
             f"port {PORT} 有舊版行緊，關咗舊視窗再試"))
         if health:
             print(f"      版本 {health.get('version')}")

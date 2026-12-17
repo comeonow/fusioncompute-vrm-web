@@ -1,4 +1,4 @@
-# FusionCompute VRM 網頁控制台（1.17：requests Session 版）
+# FusionCompute VRM 網頁控制台（1.18：四路檢查修復版）
 
 > 非官方社群工具，與華為（Huawei）無關。FusionCompute 為其商標。
 > 快照還原／刪除同定時快照會改動真實 VM，請先用測試 VM 驗證，
@@ -8,7 +8,7 @@
 睇站點、虛擬機、主機、集群、數據存儲同任務，可以管理 VM 快照
 （建立／還原／刪除），仲有主機／VM 性能圖表
 （CPU、記憶體、網絡、磁碟 I/O）。資源查詢係唯讀；
-只有快照操作會寫入 VRM，還原同刪除要打 VM 名確認。
+只有快照操作會寫入 VRM（包括定時快照建立同保留清理刪除），還原同刪除要打 VM 名確認。
 
 > ⚠️ 未喺真實 FusionCompute 8.9 VRM 上實測過（我冇你嘅 VRM 環境）。
 > API 路徑、欄位同登入方式已逐項對過官方《FusionCompute 8.9.0 VRM APIs》
@@ -37,7 +37,7 @@
 
 前提：部機要連到 VRM 管理網絡（7443 port 通），裝咗 Python 3.9+。
 
-最簡單：Windows 雙擊 `start-windows.bat`，macOS/Linux 行 `./start-mac-linux.sh`，
+最簡單：Windows 雙擊 `start-windows.bat`，macOS/Linux 行 `./start-mac-linux.sh（GitHub clone 冇執行權限就先行 chmod +x start-mac-linux.sh，或者 sh start-mac-linux.sh）`，
 會自動開瀏覽器。或者手動：
 
 ```bash
@@ -64,11 +64,11 @@ python3 server.py
 
 ## Demo 俾老闆睇：開會前 checklist
 
-1. **前一晚或開會前 30 分鐘**，喺 demo 用嗰部機解壓 1.17，先行一次
+1. **前一晚或開會前 30 分鐘**，喺 demo 用嗰部機解壓 1.18，先行一次
    `python demo-check.py`（Windows）或 `python3 demo-check.py`，
    全部 PASS 先好繼續；有 FAIL 跟提示修。
 2. 雙擊 `start-windows.bat`（或 `./start-mac-linux.sh`），
-   確認瀏覽器開到登入頁、副標題寫住 **1.17**。
+   確認瀏覽器開到登入頁、副標題寫住 **1.18**。
 3. 先撳「**睇示範數據**」行一次全流程：虛擬機 → 快照管理
    （建立一個快照、試還原確認彈窗、取消、全部 VM 快照清單勾選兩個試批量刪除確認）→ 性能圖表
    （主機／VM 切換）→ 主機 → 原始 JSON。示範模式完全唔使網絡，
@@ -231,7 +231,7 @@ Token 有效期跟官方文件 6.1.2 係 600,000 ms（10 分鐘，登入回應 `
 - 運行時生成嘅 `schedules.json`、`credentials.enc.json`、`credentials.key`
   含排程同加密憑證，唔好打包分享俾人。
 - 通用代理只准 `GET /service/...`，唔可以借佢打其他內網地址。
-- 寫入只准快照建立／還原／刪除三個固定操作，後端用白名單驗證
+- 寫入只准快照建立／還原／刪除（包括定時快照建立同保留清理刪除），後端用白名單驗證
   站點、VM 同快照 URI 格式，唔係通用寫入代理。
 - 改 port：`PORT=9000 python3 server.py`。
 
@@ -429,3 +429,17 @@ filter／sorting 同全部快照清單示範時有足夠數據睇效果。
 冇裝嘅話 server 同 demo-check 都會明確提示。安全行為不變：
 唔跟 redirect（token 唔會被帶去另一個主機）、唔用環境變數 proxy、
 TLS 驗證預設開、`VRM_CA_FILE` 指定 CA、回應大小上限照舊。
+
+## 1.18 四路檢查修復
+
+- requests Session 唔儲存 cookie（防跨 VRM/用戶洩漏）、連線池加大、
+  回應總時限 60 秒防慢速滴水；自動登入證書/設定錯誤唔重試。
+- 排程：登入被拒持久停止自動登入（重新儲存憑證先解除，防長期鎖帳號）；
+  重新儲存憑證即清冷卻；跨程序鎖（兩個 server 同時行只有一個執行排程）；
+  排隊過寬限期唔補打；prune 只計/刪 ready 快照、creating 時跳過；
+  爛排程記錄自動停用；執行中唔俾刪/停用；排程 ID 加長防撞。
+- 前端：切站更新定時快照 VM 清單（防用舊 VM 建錯排程）、批量刪除失敗
+  保留勾選、狀態篩選唔卡死、登出後分頁高亮正確、登入/demo 競態、
+  性能舊結果唔寫入、磁碟欄 null/部分對到有標示。
+- 注意：後端唔用環境變數 proxy 連 VRM（防 token 被截）；只可以經
+  公司 proxy 先去到 VRM 嘅環境唔適用。

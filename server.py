@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FusionCompute VRM 網頁控制台（1.17：requests Session 連線池版）。
+"""FusionCompute VRM 網頁控制台（1.18：requests Session 連線池版）。
 
 依賴：requests（pip install requests）；其餘只用 Python 標準庫。
 架構：瀏覽器 -> 本地後端（127.0.0.1）-> VRM API（https://<VRM>:7443）
@@ -28,9 +28,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import webbrowser
 
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 try:
     import requests
     import urllib3
+    from requests.adapters import HTTPAdapter
 except ImportError:
     print("缺少 requests module，請先行：pip install requests", file=sys.stderr)
     raise SystemExit(1)
@@ -39,14 +46,18 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 # 共用 Session：connection pooling + keep-alive，唔使每個 API call
 # 重新 TCP/TLS handshake。headers 逐次傳，唔改 session.headers，
 # 多執行緒共用都安全。
-HTTP = requests.Session()
-HTTP.trust_env = False  # 唔好俾環境變數 proxy 截走去 VRM 嘅連線
-
-for _stream in (sys.stdout, sys.stderr):
-    try:
-        _stream.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
+class _NoCookieSession(requests.Session):
+    # VRM 認證係 header token，唔用 cookie。唔儲存/重播任何 cookie，
+    # 避免一個 VRM/用戶嘅 cookie 漏去另一個（cookie 唔分 port）。
+    def extract_cookies_to_jar(self, jar, request, response):
         pass
+
+
+HTTP = _NoCookieSession()
+HTTP.trust_env = False  # 唔好俾環境變數 proxy 截走去 VRM 嘅連線
+_adapter = HTTPAdapter(pool_connections=4, pool_maxsize=32)
+HTTP.mount("https://", _adapter)
+HTTP.mount("http://", _adapter)
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
@@ -143,7 +154,18 @@ def upstream_request(method, base_url, path, headers, verify_tls, data=None):
                       stream=True) as resp:
         status = resp.status_code
         resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-        raw = resp.raw.read(MAX_UPSTREAM_BYTES + 1, decode_content=True)
+        # 總時限 60 秒：timeout 只係單次讀取唔活躍時限，慢速滴水
+        # 回應唔可以無限期揸住 handler/scheduler thread。
+        deadline = time.monotonic() + 60
+        chunks, total = [], 0
+        for chunk in resp.iter_content(chunk_size=65536):
+            if time.monotonic() > deadline:
+                raise ValueError("VRM 回應太慢（超過 60 秒），已中止")
+            total += len(chunk)
+            chunks.append(chunk)
+            if total > MAX_UPSTREAM_BYTES:
+                break
+        raw = b"".join(chunks)
     if len(raw) > MAX_UPSTREAM_BYTES:
         raise ValueError("VRM 回應太大（超過 10MB），已中止")
     text = raw.decode("utf-8", errors="replace").strip()
@@ -282,9 +304,13 @@ def save_credentials(cred):
     payload["baseUrl"] = cred["baseUrl"]      # 非敏感，俾介面顯示
     payload["username"] = cred["username"]
     payload["savedAt"] = time.time()
-    tmp = CREDENTIALS_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    tmp = CREDENTIALS_FILE.with_name(
+        CREDENTIALS_FILE.name + f".tmp-{secrets.token_hex(4)}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(payload, ensure_ascii=False))
     tmp.replace(CREDENTIALS_FILE)
+    AUTH_COOLDOWN.pop((cred["baseUrl"], cred["username"]), None)
     try:
         os.chmod(CREDENTIALS_FILE, 0o600)
     except OSError:
@@ -331,12 +357,32 @@ def load_credentials():
 def credentials_status():
     try:
         payload = json.loads(CREDENTIALS_FILE.read_text(encoding="utf-8"))
-        return {"saved": True, "method": payload.get("method", ""),
-                "baseUrl": payload.get("baseUrl", ""),
-                "username": payload.get("username", ""),
-                "savedAt": payload.get("savedAt", 0)}
     except Exception:
         return {"saved": False}
+    if load_credentials() is None:
+        return {"saved": False, "broken": True,
+                "baseUrl": payload.get("baseUrl", ""),
+                "username": payload.get("username", "")}
+    return {"saved": True, "method": payload.get("method", ""),
+            "baseUrl": payload.get("baseUrl", ""),
+            "username": payload.get("username", ""),
+            "savedAt": payload.get("savedAt", 0),
+            "authFailedAt": payload.get("authFailedAt", 0)}
+
+
+def mark_credentials_auth_failed():
+    """登入被拒後持久記低，重新儲存憑證之前唔再自動登入（防長期鎖帳號）。"""
+    try:
+        payload = json.loads(CREDENTIALS_FILE.read_text(encoding="utf-8"))
+        payload["authFailedAt"] = time.time()
+        tmp = CREDENTIALS_FILE.with_name(
+            CREDENTIALS_FILE.name + f".tmp-{secrets.token_hex(4)}")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(payload, ensure_ascii=False))
+        tmp.replace(CREDENTIALS_FILE)
+    except Exception:
+        pass
 
 
 def delete_credentials():
@@ -359,6 +405,10 @@ def auto_login_session(base_url, username):
         return None, "未儲存無人值守憑證", False
     if cred.get("baseUrl") != base_url or cred.get("username") != username:
         return None, "儲存嘅憑證同排程嘅 VRM／用戶唔一致", False
+    status_info = credentials_status()
+    if status_info.get("authFailedAt"):
+        return None, ("儲存嘅憑證之前登入被拒，已停止自動登入"
+                      "（防鎖帳號）；請重新登入並剔「記住憑證」"), False
     headers = {"Accept": accept_header(cred.get("apiVersion", "8.1")),
                "X-Auth-User": cred["username"],
                "X-Auth-UserType": cred.get("userType", "2")}
@@ -373,6 +423,11 @@ def auto_login_session(base_url, username):
         status, resp_headers, resp_body = upstream_request(
             "POST", base_url, "/service/session", headers,
             cred.get("verifyTls", True))
+    except (requests.exceptions.SSLError, UnicodeEncodeError) as e:
+        return None, f"自動登入設定錯誤（證書／編碼），唔重試：{e}", False
+    except OSError as e:
+        # CA 檔路徑錯等本機設定問題，重試都唔會好
+        return None, f"自動登入本機設定錯誤，唔重試：{e}", False
     except Exception as e:
         return None, f"自動登入連唔到 VRM：{e}", True
     token = resp_headers.get("x-auth-token")
@@ -380,6 +435,8 @@ def auto_login_session(base_url, username):
         # 5xx/429 係 VRM 暫時問題（重啟緊/限流），可以隔陣重試；
         # 401/403 同 body errorCode 先係登入被拒，唔可以狂試鎖帳號。
         retryable = status == 429 or status >= 500
+        if not retryable:
+            mark_credentials_auth_failed()
         return None, ("自動登入失敗：" + upstream_error_message(resp_body)
                       + ("" if retryable else
                          "（密碼可能已更改，請重新登入並剔「記住憑證」）")), retryable
@@ -425,7 +482,22 @@ def load_schedules():
         data = json.loads(raw)
         if not isinstance(data, list):
             raise ValueError("schedules.json 唔係清單")
-        return [x for x in data if isinstance(x, dict)]
+        valid = []
+        for x in data:
+            if not isinstance(x, dict):
+                continue
+            if not all(x.get(k) for k in
+                       ("id", "name", "siteId", "freq", "time",
+                        "baseUrl", "username")) or not isinstance(
+                            x.get("vms"), list):
+                # 爛記錄停用隔離，唔好令 tick 永遠重試/操作拋例外
+                x["enabled"] = False
+                x["lastStatus"] = "error"
+                x["lastMessage"] = "排程資料唔完整，已自動停用，請刪除重建"
+                print(f"排程資料唔完整，已停用：{x.get('name') or x.get('id')}",
+                      flush=True)
+            valid.append(x)
+        return valid
     except Exception as e:
         # 爛檔唔好靜默當冇排程再俾下一次 save 覆蓋晒：先備份原檔。
         backup = SCHEDULES_FILE.with_name(
@@ -562,6 +634,12 @@ def _prune_schedule_snapshots(sched, sess, marker, keep):
                 failed = True
                 continue
             mine.append(snap)
+        if any(str(x.get("status", "ready")).lower() == "creating"
+               for x in mine):
+            out.append(f"{vm['name']}：有排程快照仲建立緊，今次跳過清理")
+            continue
+        mine = [x for x in mine
+                if str(x.get("status", "ready")).lower() == "ready"]
         mine.sort(key=lambda x: str(x.get("createTime", "")), reverse=True)
         for old in mine[keep:]:
             status, _, body = _sched_call(sess, "DELETE", old["uri"])
@@ -579,7 +657,7 @@ def _find_session(base_url, username):
     now = time.time()
     for sess in list(SESSIONS.values()):
         if (sess["base_url"] == base_url and sess["username"] == username
-                and sess.get("token_expires_at", 0) > now + 30):
+                and sess.get("token_expires_at", 0) > now + 120):
             return sess
     return None
 
@@ -661,6 +739,10 @@ def _run_due_schedule(sched_id):
         if sched is None or not sched.get("enabled"):
             return
         sched = dict(sched)
+    if time.time() - float(sched.get("nextRun") or 0) > SCHED_GRACE:
+        _update_schedule(sched_id, lambda x: _mark_schedule_missed(
+            x, "排隊等執行期間已過期超過 15 分鐘，唔補打，已錯過"))
+        return
     sess = _find_session(sched["baseUrl"], sched["username"])
     auto_sess = None
     if sess is None:
@@ -716,6 +798,31 @@ def _run_due_schedule(sched_id):
     _update_schedule(sched_id, finish)
 
 
+_SCHED_LOCK_FD = None
+
+
+def acquire_scheduler_lock():
+    """跨程序鎖：兩個 server 同時行，唔可以兩個都執行排程。"""
+    global _SCHED_LOCK_FD
+    lock_path = SCHEDULES_FILE.with_name("schedules.lock")
+    try:
+        fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        return True
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return False
+    _SCHED_LOCK_FD = fd
+    return True
+
+
 def scheduler_loop():
     while True:
         time.sleep(20)
@@ -727,7 +834,7 @@ def scheduler_loop():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "FusionComputeVRMWeb/1.17"
+    server_version = "FusionComputeVRMWeb/1.18"
 
     # 只印 method + path（唔印 query / headers / body），避免洩漏資料
     def log_message(self, fmt, *args):
@@ -834,7 +941,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/health":
-            return self.send_json(200, {"ok": True, "app": "fusioncompute-vrm-web", "version": "1.17"})
+            return self.send_json(200, {"ok": True, "app": "fusioncompute-vrm-web", "version": "1.18"})
 
         if path == "/api/session":
             sid, sess = self.get_session()
@@ -1117,7 +1224,7 @@ class Handler(BaseHTTPRequestHandler):
                 or not 0 <= keep <= 32):
             return self.send_json(400, {"error": "保留數量要 0–32（0 = 唔自動刪）"})
         sched = {
-            "id": secrets.token_hex(4), "name": name, "siteId": site_id,
+            "id": secrets.token_hex(8), "name": name, "siteId": site_id,
             "vms": list({str(v["id"]): {"id": str(v["id"]),
                                         "name": v["name"][:128]}
                          for v in vms}.values()),
@@ -1139,11 +1246,14 @@ class Handler(BaseHTTPRequestHandler):
         sched_id = str(body.get("id", ""))
         with SCHED_LOCK:
             items = load_schedules()
-            sched = next((x for x in items if x["id"] == sched_id
+            sched = next((x for x in items if x.get("id") == sched_id
                           and x.get("baseUrl") == sess["base_url"]
                           and x.get("username") == sess["username"]), None)
             if sched is None:
                 return self.send_json(404, {"error": "搵唔到呢個排程"})
+            if action in ("delete", "disable") and sched_id in SCHED_RUNNING:
+                return self.send_json(409, {
+                    "error": "呢個排程執行緊，等佢完成先再刪除／停用"})
             if action == "delete":
                 items.remove(sched)
                 save_schedules(items)
@@ -1372,8 +1482,12 @@ def main():
               + f" 全部用唔到（{last_error}）。")
         print("可能舊版仲行緊，請先關咗舊視窗，或者用 PORT=9000 python server.py 換 port。")
         raise SystemExit(1)
-    threading.Thread(target=scheduler_loop, daemon=True,
-                     name="snapshot-scheduler").start()
+    if acquire_scheduler_lock():
+        threading.Thread(target=scheduler_loop, daemon=True,
+                         name="snapshot-scheduler").start()
+    else:
+        print("注意：另一個 server 程序已負責定時快照，呢個程序唔會執行排程"
+              "（避免重複影快照）。")
     actual_port = server.server_address[1]
     url = f"http://{HOST}:{actual_port}"
     print(f"FusionCompute VRM 網頁控制台：{url}")

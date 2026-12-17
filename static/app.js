@@ -81,6 +81,9 @@ function resetRuntimeState() {
   const sf = $("statusFilter");
   if (sf) sf.value = "";
   state.tab = "vms";
+  for (const b of $("tabs").querySelectorAll("button")) {
+    b.classList.toggle("active", b.dataset.tab === "vms");
+  }
   perfLoading = false;
   perfRerun = false;
   const search = $("searchInput");
@@ -216,17 +219,20 @@ function vmDiskInfo(v) {
   const disks = (v && v.vmConfig && Array.isArray(v.vmConfig.disks))
     ? v.vmConfig.disks : [];
   let totalGB = 0, provisionMB = 0, userUsedMB = 0;
-  let haveProvision = false, haveUserUsed = false, thin = false;
+  let haveProvision = false, haveUserUsed = false, thin = false, matched = 0;
   for (const d of disks) {
     totalGB += Number(d.quantityGB) || 0;
     if (d.isThin) thin = true;
     const vol = state.volumes[d.volumeUrn];
     if (vol) {
-      if (Number.isFinite(Number(vol.volProvisionSize))) {
+      if (vol.volProvisionSize !== null && vol.volProvisionSize !== ""
+          && Number.isFinite(Number(vol.volProvisionSize))) {
         provisionMB += Number(vol.volProvisionSize);
         haveProvision = true;
+        matched++;
       }
-      if (Number.isFinite(Number(vol.userUsedSize))) {
+      if (vol.userUsedSize !== null && vol.userUsedSize !== ""
+          && Number.isFinite(Number(vol.userUsedSize))) {
         userUsedMB += Number(vol.userUsedSize);
         haveUserUsed = true;
       }
@@ -234,7 +240,7 @@ function vmDiskInfo(v) {
     }
   }
   return { count: disks.length, totalGB, provisionMB, userUsedMB,
-           haveProvision, haveUserUsed, thin };
+           haveProvision, haveUserUsed, thin, matched };
 }
 
 const COLUMNS = {
@@ -253,7 +259,8 @@ const COLUMNS = {
       if (!d.haveProvision) return `- / ${total}`;
       const pct = d.totalGB
         ? `（${(d.provisionMB / 1024 / d.totalGB * 100).toFixed(0)}%）` : "";
-      return `${fmtGB(d.provisionMB)} / ${total}${pct}${d.thin ? " thin" : ""}`;
+      const partial = d.matched < d.count ? "（部分磁碟未對到）" : "";
+      return `${fmtGB(d.provisionMB)} / ${total}${pct}${d.thin ? " thin" : ""}${partial}`;
     }, (v) => vmDiskInfo(v).provisionMB],
     ["VM 內已用", (v) => {
       const d = vmDiskInfo(v);
@@ -334,6 +341,9 @@ function populateStatusFilter(rows) {
   const statuses = [...new Set(rows.map((r) =>
     String(pick(r, ["status", "vmStatus", "state"]) || "")).filter(Boolean))]
     .sort();
+  if (state.statusFilter && !statuses.includes(state.statusFilter)) {
+    state.statusFilter = "";
+  }
   const current = state.statusFilter;
   sel.innerHTML = `<option value="">全部狀態</option>` + statuses.map((st) =>
     `<option value="${esc(st)}"${st === current ? " selected" : ""}>${esc(st)}</option>`).join("");
@@ -342,8 +352,10 @@ function populateStatusFilter(rows) {
 
 function renderTable() {
   const tab = state.tab;
-  const searchUsable = !["performance", "raw"].includes(tab);
+  const searchUsable = !["performance", "raw"].includes(tab)
+    && !(tab === "snapshots" && state.snapMode === "sched");
   $("searchInput").disabled = !searchUsable;
+  $("statusFilter").disabled = ["snapshots", "performance", "raw"].includes(tab);
   $("searchInput").placeholder = searchUsable
     ? "輸入名稱 / 狀態 / 主機…" : "呢個分頁唔用搜尋";
   const errBox = $("tabError");
@@ -514,6 +526,8 @@ async function loadSiteResources() {
   state.data.snapshots = null;
   populateSnapVmSelect();
   populatePerfEntities();
+  populateSchedVms();
+  if (state.tab === "snapshots" && state.snapMode === "sched") loadSchedules();
   sampleLiveUsage();
   state.allSnapLoaded = false;
   state.allSnapshots = [];
@@ -589,6 +603,7 @@ $("loginForm").addEventListener("submit", async (ev) => {
     return;
   }
   $("loginBtn").disabled = true;
+  $("demoBtn").disabled = true;
   $("loginBtn").textContent = "連接中…";
   try {
     const session = await apiJson("/api/login", {
@@ -626,6 +641,7 @@ $("loginForm").addEventListener("submit", async (ev) => {
     errBox.hidden = false;
   } finally {
     $("loginBtn").disabled = false;
+    $("demoBtn").disabled = false;
     $("loginBtn").textContent = "登入並載入資源";
   }
 });
@@ -951,7 +967,9 @@ function renderSnapshots() {
     <p class="hint">共 ${snaps.length} 個快照（樹狀顯示，子快照會縮排）</p>`;
 }
 
+let snapLoadSeq = 0;
 async function loadSnapshots() {
+  const seq = ++snapLoadSeq;
   const vm = currentSnapVm();
   const uriAtStart = state.snapVmUri;
   if (!vm || !uriAtStart) { renderSnapshots(); return; }
@@ -964,7 +982,7 @@ async function loadSnapshots() {
     } else {
       body = await vrmGet(`${uriAtStart}/snapshots`);
     }
-    if (uriAtStart !== state.snapVmUri) return; // 用戶已轉 VM，舊結果唔好顯示
+    if (seq !== snapLoadSeq || uriAtStart !== state.snapVmUri) return;
     state.data.snapshots = body;
     delete state.errors.snapshots;
     state.snapshotsLoadedFor = uriAtStart;
@@ -972,7 +990,7 @@ async function loadSnapshots() {
       `${pick(vm, ["name"])}：${flattenSnapshots(state.data.snapshots).length} 個快照`
       + `（${new Date().toLocaleTimeString("zh-HK")} 更新）`;
   } catch (e) {
-    if (uriAtStart !== state.snapVmUri) return;
+    if (seq !== snapLoadSeq || uriAtStart !== state.snapVmUri) return;
     state.errors.snapshots = e.message;
     state.snapshotsLoadedFor = uriAtStart;
     $("snapMessage").textContent = "";
@@ -1582,7 +1600,10 @@ $("snapDeleteSelectedBtn").addEventListener("click", async () => {
     + (failures.length ? `，失敗 ${failures.length} 個（見操作紀錄）` : "")
     + `。刪除任務可能仲喺 VRM 執行緊，清單而家重新載入。`;
   if (state.snapshotsLoadedFor) loadSnapshots();
+  const keepSelection = new Set(state.selectedSnapUris);
   await loadAllSnapshots();
+  state.selectedSnapUris = keepSelection;
+  renderAllSnapshots();
   if (failures.length) {
     $("snapAllStatus").textContent += ` 失敗：${failures.join("；")}`;
   }
@@ -2026,6 +2047,9 @@ async function loadPerformance() {
     } else {
       const fetched = await fetchPerfHistory(
         entity, type, uriAtStart, siteIdAtStart, rangeMs);
+      if (demoAtStart !== state.demo || loadSeqAtStart !== state.loadSeq) {
+        return; // 已登出/轉 demo，舊結果唔好寫入 state
+      }
       const series = fetched.series;
       const raw = fetched.raw;
       const attempts = fetched.attempts;
@@ -2229,6 +2253,7 @@ $("loginForm").addEventListener("submit", () => { userStartedFlow = true; });
     const session = await apiJson("/api/session");
     if (session.authenticated && !userStartedFlow) {
       await loadSitesAndResources();
+      if (userStartedFlow) return;
       showDashboard(`${session.username} @ ${session.baseUrl}`
         + `（接口版本 ${session.apiVersion}）`);
       startKeepalive();
