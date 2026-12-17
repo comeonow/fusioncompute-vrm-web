@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+schedules.json
+schedules.corrupt-*.json
+credentials.enc.json
+credentials.key
