@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""FusionCompute VRM 網頁控制台（1.16：無人值守定時快照 + 資源查詢 + 快照管理 + 性能圖表（Demo 加固版））。
+"""FusionCompute VRM 網頁控制台（1.17：requests Session 連線池版）。
 
-零第三方依賴，只用 Python 標準庫。
+依賴：requests（pip install requests）；其餘只用 Python 標準庫。
 架構：瀏覽器 -> 本地後端（127.0.0.1）-> VRM API（https://<VRM>:7443）
 咁做係因為瀏覽器直接 fetch VRM 會撞 CORS、自簽證書同 token 暴露問題。
 
@@ -19,17 +19,28 @@ import json
 import os
 import re
 import secrets
-import ssl
 import sys
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import webbrowser
+
+try:
+    import requests
+    import urllib3
+except ImportError:
+    print("缺少 requests module，請先行：pip install requests", file=sys.stderr)
+    raise SystemExit(1)
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+# 共用 Session：connection pooling + keep-alive，唔使每個 API call
+# 重新 TCP/TLS handshake。headers 逐次傳，唔改 session.headers，
+# 多執行緒共用都安全。
+HTTP = requests.Session()
+HTTP.trust_env = False  # 唔好俾環境變數 proxy 截走去 VRM 嘅連線
 
 for _stream in (sys.stdout, sys.stderr):
     try:
@@ -57,14 +68,6 @@ MAX_REQUEST_BYTES = 64 * 1024
 
 # sid -> session dict（只存記憶體，重啟即失效）
 SESSIONS = {}
-
-
-def ssl_context(verify_tls):
-    if not verify_tls:
-        return ssl._create_unverified_context()
-    if CA_FILE:
-        return ssl.create_default_context(cafile=CA_FILE)
-    return ssl.create_default_context()
 
 
 def validate_base_url(raw):
@@ -123,36 +126,24 @@ def accept_header(api_version):
     return "application/json; charset=UTF-8"
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    # 唔跟 redirect：避免 X-Auth-Token 被帶去另一個主機；
-    # 3xx 會以 HTTPError 形式回傳俾呼叫方顯示。
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def upstream_request(method, base_url, path, headers, verify_tls, data=None):
     """打去 VRM，回傳 (status, headers_dict, body_obj_or_text)。
-    data 唔係 None 時以 JSON body 送出。"""
-    body_bytes = None
+    data 唔係 None 時以 JSON body 送出。
+    唔跟 redirect（allow_redirects=False）：避免 X-Auth-Token 被帶去
+    另一個主機；3xx 照回傳俾呼叫方顯示。"""
     headers = dict(headers)
+    body_bytes = None
     if data is not None:
         body_bytes = json.dumps(data, ensure_ascii=False).encode("utf-8")
         headers.setdefault("Content-Type", "application/json;charset=UTF-8")
-    req = urllib.request.Request(base_url + path, data=body_bytes,
-                                 method=method, headers=headers)
-    ctx = ssl_context(verify_tls) if base_url.startswith("https://") else None
-    try:
-        opener = urllib.request.build_opener(
-            _NoRedirect(),
-            urllib.request.HTTPSHandler(context=ctx) if ctx else urllib.request.HTTPHandler())
-        with opener.open(req, timeout=UPSTREAM_TIMEOUT) as resp:
-            status = resp.status
-            resp_headers = {k.lower(): v for k, v in resp.headers.items()}
-            raw = resp.read(MAX_UPSTREAM_BYTES + 1)
-    except urllib.error.HTTPError as e:
-        status = e.code
-        resp_headers = {k.lower(): v for k, v in (e.headers.items() if e.headers else [])}
-        raw = e.read(MAX_UPSTREAM_BYTES + 1)
+    verify = (CA_FILE or True) if verify_tls else False
+    with HTTP.request(method, base_url + path, headers=headers,
+                      data=body_bytes, timeout=UPSTREAM_TIMEOUT,
+                      verify=verify, allow_redirects=False,
+                      stream=True) as resp:
+        status = resp.status_code
+        resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+        raw = resp.raw.read(MAX_UPSTREAM_BYTES + 1, decode_content=True)
     if len(raw) > MAX_UPSTREAM_BYTES:
         raise ValueError("VRM 回應太大（超過 10MB），已中止")
     text = raw.decode("utf-8", errors="replace").strip()
@@ -736,7 +727,7 @@ def scheduler_loop():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "FusionComputeVRMWeb/1.16"
+    server_version = "FusionComputeVRMWeb/1.17"
 
     # 只印 method + path（唔印 query / headers / body），避免洩漏資料
     def log_message(self, fmt, *args):
@@ -843,7 +834,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/health":
-            return self.send_json(200, {"ok": True, "app": "fusioncompute-vrm-web", "version": "1.16"})
+            return self.send_json(200, {"ok": True, "app": "fusioncompute-vrm-web", "version": "1.17"})
 
         if path == "/api/session":
             sid, sess = self.get_session()
@@ -1290,7 +1281,7 @@ class Handler(BaseHTTPRequestHandler):
                     api_version = version
                     break
                 api_version = version
-        except ssl.SSLError as e:
+        except requests.exceptions.SSLError as e:
             return self.send_json(502, {"error":
                 f"TLS 證書驗證失敗：{e}。如果 VRM 用自簽證書，請用 VRM_CA_FILE 指定 CA，"
                 "或者喺登入頁剔「唔驗證證書」（只限可信內網）。"})

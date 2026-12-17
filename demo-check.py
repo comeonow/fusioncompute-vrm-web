@@ -33,6 +33,12 @@ def main():
     results = []
     results.append(check(f"Python 版本 {sys.version.split()[0]}",
                          sys.version_info >= (3, 9), "請裝 Python 3.9 或以上"))
+    try:
+        import requests  # noqa: F401
+        results.append(check("requests module 已安裝", True))
+    except ImportError:
+        results.append(check("requests module 已安裝", False,
+                             "行 pip install requests 再試"))
     for rel in REQUIRED:
         results.append(check(f"檔案 {rel}", (ROOT / rel).is_file(),
                              "重新解壓成個 zip，唔好只抽部分檔案"))
@@ -65,8 +71,8 @@ def main():
         results.append(check("後端啟動 + health", bool(health and health.get("ok")),
                              f"port {PORT} 可能被佔用，關咗舊視窗再試"))
         results.append(check(
-            "版本係 1.16（唔係舊版 server 喺度回應）",
-            bool(health and health.get("version") == "1.16"),
+            "版本係 1.17（唔係舊版 server 喺度回應）",
+            bool(health and health.get("version") == "1.17"),
             f"port {PORT} 有舊版行緊，關咗舊視窗再試"))
         if health:
             print(f"      版本 {health.get('version')}")

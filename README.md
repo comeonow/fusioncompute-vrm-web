@@ -1,4 +1,4 @@
-# FusionCompute VRM 網頁控制台（1.16：示範模式 3 CNA + 10 VM）
+# FusionCompute VRM 網頁控制台（1.17：requests Session 版）
 
 > 非官方社群工具，與華為（Huawei）無關。FusionCompute 為其商標。
 > 快照還原／刪除同定時快照會改動真實 VM，請先用測試 VM 驗證，
@@ -31,7 +31,7 @@
                                                            GET  /service/sites/...
 ```
 
-後端只用 Python 標準庫，**唔使 pip install 任何嘢**。
+後端需要 **requests** module（`pip install requests`，或者 `pip install -r requirements.txt`）；其餘只用 Python 標準庫。
 
 ## 點行
 
@@ -64,11 +64,11 @@ python3 server.py
 
 ## Demo 俾老闆睇：開會前 checklist
 
-1. **前一晚或開會前 30 分鐘**，喺 demo 用嗰部機解壓 1.16，先行一次
+1. **前一晚或開會前 30 分鐘**，喺 demo 用嗰部機解壓 1.17，先行一次
    `python demo-check.py`（Windows）或 `python3 demo-check.py`，
    全部 PASS 先好繼續；有 FAIL 跟提示修。
 2. 雙擊 `start-windows.bat`（或 `./start-mac-linux.sh`），
-   確認瀏覽器開到登入頁、副標題寫住 **1.16**。
+   確認瀏覽器開到登入頁、副標題寫住 **1.17**。
 3. 先撳「**睇示範數據**」行一次全流程：虛擬機 → 快照管理
    （建立一個快照、試還原確認彈窗、取消、全部 VM 快照清單勾選兩個試批量刪除確認）→ 性能圖表
    （主機／VM 切換）→ 主機 → 原始 JSON。示範模式完全唔使網絡，
@@ -420,3 +420,12 @@ v12 交付後再獨立審核，搵到兩個無人值守排程問題，v13 修好
 分佈喺三部 CNA，每部有齊 vCPU／記憶體／IP／磁碟實際佔用數據；
 集群同數據存儲亦補齊描述、資源總量同第二個 datastore，
 filter／sorting 同全部快照清單示範時有足夠數據睇效果。
+
+## 1.17 改用 requests Session
+
+後端由 urllib 改做 `requests.Session`：connection pooling + keep-alive，
+唔使每個 API call 重新 TCP/TLS handshake，載入資源、全部快照分頁、
+性能圖刷新都快啲。代價係要裝 requests（`pip install requests`），
+冇裝嘅話 server 同 demo-check 都會明確提示。安全行為不變：
+唔跟 redirect（token 唔會被帶去另一個主機）、唔用環境變數 proxy、
+TLS 驗證預設開、`VRM_CA_FILE` 指定 CA、回應大小上限照舊。
