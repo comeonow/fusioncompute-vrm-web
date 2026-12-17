@@ -443,3 +443,9 @@ TLS 驗證預設開、`VRM_CA_FILE` 指定 CA、回應大小上限照舊。
   性能舊結果唔寫入、磁碟欄 null/部分對到有標示。
 - 注意：後端唔用環境變數 proxy 連 VRM（防 token 被截）；只可以經
   公司 proxy 先去到 VRM 嘅環境唔適用。
+
+## 本地測試（Mock VRM）
+
+`tools/mock_vrm.py` 係一個假 VRM API server（標準庫，唔使裝嘢），
+3 部 CNA、10 部 VM，快照／定時排程／性能圖表都可以真操作嚟試，
+唔使連真 VRM。用法見 `tools/MOCK-VRM.md`。

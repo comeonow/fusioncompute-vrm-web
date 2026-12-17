@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+"""Mock FusionCompute VRM API server — for testing fusioncompute-vrm-web.
+
+Stdlib only. Stateful in-memory: 1 site, 3 CNA hosts, 10 VMs,
+snapshots you create/restore/delete really change, scheduled snapshots
+and retention pruning work end to end, performance history returns
+synthetic curves.
+
+Usage:
+    python3 mock_vrm.py [--port 18080] [--password mockpass]
+                         [--token-ttl 600] [--fail-batch-snapshot]
+
+Then start the console (python3 server.py) and log in with:
+    VRM API address : http://127.0.0.1:18080
+    Username        : mockuser        (any username works)
+    Password        : mockpass        (or your --password)
+    User type       : interface user (2)
+    API version     : 8.1             (other versions get error 10000022,
+                                       so you can test the auto-retry)
+
+Notes:
+- The console only allows http:// for localhost, which is exactly this.
+- --fail-batch-snapshot makes batchquerysnapshot return 403, to test
+  the per-VM fallback path.
+- Wrong password returns 401 with an errorCode body, like the real VRM.
+- State resets on restart. Ctrl+C to stop.
+"""
+import argparse
+import datetime as dt
+import hashlib
+import json
+import math
+import re
+import secrets
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+SITE = "MOCK0001"
+LOCK = threading.Lock()
+TOKENS = {}          # token -> expiry epoch
+ARGS = None
+
+# name, status, host, vcpu, memGB, cpu%, mem%, ip, disks[(GB, thin, provGB, userGB)]
+VM_DEFS = [
+    ("web-01", "running", "CNA-01", 4, 8, 23.5, 61.2, "192.168.10.11",
+     [(60, True, 22, 20), (100, True, 70, 65)]),
+    ("db-01", "running", "CNA-02", 8, 32, 57.8, 78.4, "192.168.10.12",
+     [(80, False, 80, 72), (500, False, 500, 450)]),
+    ("app-01", "running", "CNA-01", 4, 16, 41.2, 66.0, "192.168.10.13",
+     [(60, True, 35, 32), (200, True, 120, 110)]),
+    ("file-01", "running", "CNA-03", 2, 8, 12.4, 48.9, "192.168.10.14",
+     [(60, True, 28, 25), (1000, True, 640, 610)]),
+    ("mail-01", "running", "CNA-02", 4, 16, 33.7, 71.5, "192.168.10.15",
+     [(60, True, 40, 38), (300, True, 210, 198)]),
+    ("dc-01", "running", "CNA-03", 2, 4, 8.9, 55.3, "192.168.10.10",
+     [(60, False, 60, 41)]),
+    ("proxy-01", "running", "CNA-01", 2, 4, 18.6, 44.1, "192.168.10.16",
+     [(40, True, 15, 13)]),
+    ("monitor-01", "running", "CNA-03", 2, 8, 26.3, 59.8, "192.168.10.17",
+     [(60, True, 33, 30), (100, True, 58, 52)]),
+    ("test-01", "stopped", "CNA-02", 2, 4, 0, 0, "",
+     [(40, True, 6, 5)]),
+    ("backup-01", "stopped", "CNA-03", 4, 8, 0, 0, "",
+     [(60, True, 30, 28), (2000, True, 1250, 1200)]),
+]
+
+VMS = []
+VOLUMES = []
+SNAPSHOTS = {}       # vm_id -> [snapshot dict]
+TASKS = []
+_next_snap = [100]
+_next_task = [2000]
+
+
+def build_state():
+    vol_id = 0
+    for i, (name, status, host, vcpu, mem, cpu, memu, ip, disks) in \
+            enumerate(VM_DEFS, 1):
+        vm_id = f"i-{i:08d}"
+        disk_objs = []
+        for gb, thin, prov, user in disks:
+            vol_id += 1
+            urn = f"urn:sites:{SITE}:volumes:{vol_id}"
+            disk_objs.append({"quantityGB": gb, "volumeUrn": urn,
+                              "isThin": thin, "sequenceNum": len(disk_objs) + 1})
+            VOLUMES.append({
+                "urn": urn, "uri": f"/service/sites/{SITE}/volumes/{vol_id}",
+                "name": f"{name}-disk{len(disk_objs)}", "quantityGB": gb,
+                "status": "USE", "isThin": thin, "type": "normal",
+                "datastoreUrn": f"urn:sites:{SITE}:datastores:1",
+                "datastoreName": "DS-SSD-01",
+                "volProvisionSize": prov * 1024, "userUsedSize": user * 1024,
+                "bindToVm": 3,
+            })
+        VMS.append({
+            "name": name, "status": status, "cpuUsage": cpu, "memUsage": memu,
+            "hostName": host, "clusterName": "Cluster-A",
+            "uri": f"/service/sites/{SITE}/vms/{vm_id}",
+            "urn": f"urn:sites:{SITE}:vms:{vm_id}",
+            "uuid": f"mock-uuid-{i:04d}", "isTemplate": False,
+            "vmConfig": {"cpu": {"quantity": vcpu},
+                         "memory": {"quantityMB": mem * 1024},
+                         "disks": disk_objs},
+            "nics": [{"ip": ip}] if ip else [],
+            # deliberately included: console backend must strip these
+            "vncAcessInfo": {"vncPassword": "should-be-stripped"},
+        })
+        SNAPSHOTS[vm_id] = []
+    seed_snapshots()
+
+
+def _snap(vm_id, name, snap_type="normal", desc="", hours_ago=24,
+          status="ready", size_mb=2048):
+    _next_snap[0] += 1
+    created = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours_ago)
+    snap = {
+        "name": name, "type": snap_type, "description": desc,
+        "status": status, "snapProvisionSize": size_mb,
+        "createTime": created.strftime("%Y-%m-%d %H:%M:%S"),
+        "uri": f"/service/sites/{SITE}/vms/{vm_id}/snapshots/{_next_snap[0]}",
+        "urn": f"urn:sites:{SITE}:vms:{vm_id}:snapshots:{_next_snap[0]}",
+        "vmUrn": f"urn:sites:{SITE}:vms:{vm_id}",
+        "childSnapshots": [],
+    }
+    SNAPSHOTS[vm_id].append(snap)
+    return snap
+
+
+def seed_snapshots():
+    _snap("i-00000001", "before-patch", desc="打 patch 之前", hours_ago=48)
+    _snap("i-00000001", "after-patch", hours_ago=46)
+    _snap("i-00000001", "backup-20261217", snap_type="CBTbackup",
+          desc="備份系統快照（鎖定示範）", hours_ago=5, size_mb=8192)
+    _snap("i-00000001", "secure-keep", snap_type="secure",
+          desc="安全快照（鎖定示範）", hours_ago=72)
+    _snap("i-00000002", "before-upgrade", desc="升級資料庫之前", hours_ago=96,
+          size_mb=16384)
+    _snap("i-00000002", "weekly-keep", hours_ago=12)
+    _snap("i-00000003", "clean-install", hours_ago=240)
+
+
+def add_task(name, entity):
+    _next_task[0] += 1
+    task = {"name": name, "entityName": entity, "status": "success",
+            "progress": 100,
+            "startTime": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "uri": f"/service/sites/{SITE}/tasks/{_next_task[0]}"}
+    TASKS.insert(0, task)
+    return task["uri"]
+
+
+HOSTS = [
+    {"name": f"CNA-0{i}", "status": "normal", "ip": f"192.168.1.2{i}",
+     "cpuUsedCores": used, "cpuTotalCores": 32,
+     "memUsedSizeMB": mem_used * 1024, "memTotalSizeMB": 131072,
+     "cpuUsage": cpu, "memUsage": mem_pct, "cpuMuxRatio": mux,
+     "uri": f"/service/sites/{SITE}/hosts/{i}",
+     "urn": f"urn:sites:{SITE}:hosts:{i}"}
+    for i, (used, mem_used, cpu, mem_pct, mux) in enumerate(
+        [(18, 96, 44.0, 75.0, 1.8), (22, 112, 58.0, 87.5, 2.1),
+         (15, 80, 36.0, 62.5, 1.5)], 1)
+]
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "MockVRM/1.0"
+
+    def log_message(self, fmt, *args):
+        print(f"{self.command} {urlparse(self.path).path}", flush=True)
+
+    def send_json(self, status, obj, headers=None):
+        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json;charset=UTF-8")
+        self.send_header("Content-Length", str(len(data)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def error(self, status, code, msg):
+        self.send_json(status, {"errorCode": code, "errorDes": msg})
+
+    def body_json(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if not n:
+            return {}
+        try:
+            return json.loads(self.rfile.read(n) or b"{}")
+        except Exception:
+            return {}
+
+    def authed(self):
+        token = self.headers.get("X-Auth-Token", "")
+        return token in TOKENS and TOKENS[token] > time.time()
+
+    # ---------- session ----------
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if path == "/service/session":
+            return self.login()
+        if not self.authed():
+            return self.error(401, "10000001", "token invalid or expired")
+        with LOCK:
+            return self.route_post(path)
+
+    def login(self):
+        accept = self.headers.get("Accept", "")
+        m = re.search(r"version=([0-9.]+)", accept)
+        if m and m.group(1) != "8.1":
+            return self.error(400, "10000022",
+                              "interface version not supported")
+        key = self.headers.get("X-Auth-Key", "")
+        algo = self.headers.get("X-ENCRYPT-ALGORITHM", "0")
+        expected = (ARGS.password if algo == "1" else
+                    hashlib.sha256(ARGS.password.encode()).hexdigest())
+        if not self.headers.get("X-Auth-User") or key != expected:
+            return self.error(401, "10000003",
+                              "username or password incorrect")
+        token = secrets.token_hex(16)
+        TOKENS[token] = time.time() + ARGS.token_ttl
+        self.send_json(200, {"validity": ARGS.token_ttl * 1000},
+                       {"X-Auth-Token": token})
+
+    def route_post(self, path):
+        m = re.match(rf"^/service/sites/{SITE}/vms/([\w-]+)/snapshots$", path)
+        if m:
+            return self.create_snapshot(m.group(1))
+        m = re.match(rf"^/service/sites/{SITE}/vms/([\w-]+)/snapshots/"
+                     r"(\d+)/action/resumevm$", path)
+        if m:
+            snap = self.find_snap(m.group(1), m.group(2))
+            if not snap:
+                return self.error(404, "10300109", "snapshot not exist")
+            uri = add_task(f"Restore VM snapshot {snap['name']}",
+                           self.vm_name(m.group(1)))
+            return self.send_json(200, {"taskUri": uri})
+        if path == f"/service/sites/{SITE}/monitors/objectmetric-curvedata":
+            return self.perf()
+        return self.error(404, "10000008", f"no such POST {path}")
+
+    def create_snapshot(self, vm_id):
+        if vm_id not in SNAPSHOTS:
+            return self.error(404, "10000008", "VM not exist")
+        body = self.body_json()
+        name = str(body.get("name") or "snapshot")
+        snap = _snap(vm_id, name, desc=str(body.get("description") or ""),
+                     hours_ago=0, size_mb=1024)
+        uri = add_task(f"Create VM snapshot {name}", self.vm_name(vm_id))
+        self.send_json(200, {"taskUri": uri, "uri": snap["uri"],
+                             "urn": snap["urn"]})
+
+    def perf(self):
+        body = self.body_json()
+        items = []
+        base = {"cpu_usage": (35, 25), "mem_usage": (65, 15),
+                "nic_byte_in": (5000, 4000), "nic_byte_out": (3000, 2500),
+                "disk_io_in": (800, 600), "disk_io_out": (500, 400)}
+        for req in body if isinstance(body, list) else []:
+            metric = req.get("metricId", "")
+            start = int(req.get("startTime") or time.time() - 3600)
+            end = int(req.get("endTime") or time.time())
+            interval = max(60, int(req.get("interval") or 300))
+            mid, amp = base.get(metric, (10, 5))
+            seed = sum(ord(c) for c in (req.get("urn", "") + metric))
+            points = []
+            t = start
+            while t <= end:
+                v = mid + amp * math.sin((t / 900) + seed)
+                points.append({"time": t, "value": round(max(0, v), 2)})
+                t += interval
+            unit = "%" if metric.endswith("_usage") else "KB/s"
+            items.append({"urn": req.get("urn"), "metricId": metric,
+                          "unit": unit, "metricValue": points})
+        self.send_json(200, {"items": items})
+
+    # ---------- GET / DELETE ----------
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path, qs = parsed.path, parse_qs(parsed.query)
+        if not self.authed():
+            return self.error(401, "10000001", "token invalid or expired")
+        with LOCK:
+            return self.route_get(path, qs)
+
+    def route_get(self, path, qs):
+        def page(items, key):
+            limit = int(qs.get("limit", ["100"])[0])
+            offset = int(qs.get("offset", ["0"])[0])
+            return self.send_json(200, {"total": len(items),
+                                        key: items[offset:offset + limit]})
+        if path == "/service/sites":
+            return self.send_json(200, {"sites": [{
+                "name": "MockSite", "uri": f"/service/sites/{SITE}",
+                "urn": f"urn:sites:{SITE}", "isSelf": True}]})
+        if path == f"/service/sites/{SITE}/vms":
+            return page(VMS, "vms")
+        if path == f"/service/sites/{SITE}/hosts":
+            return self.send_json(200, {"total": len(HOSTS), "hosts": HOSTS})
+        if path == f"/service/sites/{SITE}/clusters":
+            return self.send_json(200, {"clusters": [{
+                "name": "Cluster-A", "description": "生產集群（3 部 CNA）",
+                "uri": f"/service/sites/{SITE}/clusters/10",
+                "urn": f"urn:sites:{SITE}:clusters:10",
+                "cpuResource": {"totalSizeMHz": 288000},
+                "memResource": {"totalSizeMB": 393216}}]})
+        if path == f"/service/sites/{SITE}/datastores":
+            return self.send_json(200, {"datastores": [
+                {"name": "DS-SSD-01", "status": "normal", "capacityGB": 4096,
+                 "usedSizeGB": 2450, "freeSizeGB": 1646,
+                 "uri": f"/service/sites/{SITE}/datastores/1"},
+                {"name": "DS-HDD-01", "status": "normal", "capacityGB": 8192,
+                 "usedSizeGB": 3100, "freeSizeGB": 5092,
+                 "uri": f"/service/sites/{SITE}/datastores/2"}]})
+        if path == f"/service/sites/{SITE}/tasks":
+            return page(TASKS, "tasks")
+        if path == f"/service/sites/{SITE}/volumes":
+            return page(VOLUMES, "volumes")
+        if path == f"/service/sites/{SITE}/action/batchquerysnapshot":
+            if ARGS.fail_batch_snapshot:
+                return self.error(403, "10000002",
+                                  "batchquerysnapshot not permitted (mock)")
+            all_snaps = [dict(s, vmName=self.vm_name(vm_id))
+                         for vm_id, snaps in SNAPSHOTS.items()
+                         for s in snaps]
+            limit = int(qs.get("limit", ["50"])[0])
+            offset = int(qs.get("offset", ["0"])[0])
+            return self.send_json(200, {
+                "total": len(VMS),
+                "vmSnapshots": all_snaps[offset:offset + limit]})
+        m = re.match(rf"^/service/sites/{SITE}/vms/([\w-]+)/snapshots$", path)
+        if m:
+            snaps = SNAPSHOTS.get(m.group(1))
+            if snaps is None:
+                return self.error(404, "10000008", "VM not exist")
+            return self.send_json(200, {"rootSnapshots": snaps,
+                                        "currentSnapshot": None})
+        m = re.match(rf"^/service/sites/{SITE}/tasks/(\d+)$", path)
+        if m:
+            task = next((t for t in TASKS
+                         if t["uri"].endswith("/" + m.group(1))), None)
+            if task:
+                return self.send_json(200, task)
+            return self.error(404, "10000008", "task not exist")
+        return self.error(404, "10000008", f"no such GET {path}")
+
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        if path == "/service/session":
+            TOKENS.pop(self.headers.get("X-Auth-Token", ""), None)
+            return self.send_json(200, {})
+        if not self.authed():
+            return self.error(401, "10000001", "token invalid or expired")
+        with LOCK:
+            m = re.match(rf"^/service/sites/{SITE}/vms/([\w-]+)/snapshots/"
+                         r"(\d+)$", path)
+            if m:
+                snap = self.find_snap(m.group(1), m.group(2))
+                if not snap:
+                    return self.error(404, "10300109", "snapshot not exist")
+                SNAPSHOTS[m.group(1)].remove(snap)
+                uri = add_task(f"Delete VM snapshot {snap['name']}",
+                               self.vm_name(m.group(1)))
+                return self.send_json(200, {"taskUri": uri})
+            return self.error(404, "10000008", f"no such DELETE {path}")
+
+    def find_snap(self, vm_id, snap_id):
+        return next((s for s in SNAPSHOTS.get(vm_id, [])
+                     if s["uri"].endswith("/" + snap_id)), None)
+
+    def vm_name(self, vm_id):
+        vm = next((v for v in VMS if v["uri"].endswith("/" + vm_id)), None)
+        return vm["name"] if vm else vm_id
+
+
+def main():
+    global ARGS
+    ap = argparse.ArgumentParser(description="Mock FusionCompute VRM API")
+    ap.add_argument("--port", type=int, default=18080)
+    ap.add_argument("--password", default="mockpass")
+    ap.add_argument("--token-ttl", type=int, default=600,
+                    help="token validity seconds (default 600)")
+    ap.add_argument("--fail-batch-snapshot", action="store_true",
+                    help="batchquerysnapshot returns 403 (test fallback)")
+    ARGS = ap.parse_args()
+    build_state()
+    server = ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler)
+    print(f"Mock VRM: http://127.0.0.1:{ARGS.port}  "
+          f"(3 CNA, 10 VMs, site {SITE})")
+    print(f"Login: any username / password {ARGS.password!r} / "
+          f"interface user / API version 8.1")
+    print("Ctrl+C to stop. State resets on restart.")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+
+
+if __name__ == "__main__":
+    main()
