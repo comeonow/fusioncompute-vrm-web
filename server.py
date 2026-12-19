@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FusionCompute VRM 網頁控制台（1.18：requests Session 連線池版）。
+"""FusionCompute VRM 網頁控制台（1.19：requests Session 連線池版）。
 
 依賴：requests（pip install requests）；其餘只用 Python 標準庫。
 架構：瀏覽器 -> 本地後端（127.0.0.1）-> VRM API（https://<VRM>:7443）
@@ -443,7 +443,7 @@ def auto_login_session(base_url, username):
     return {"base_url": base_url, "username": username,
             "user_type": cred.get("userType", "2"),
             "api_version": cred.get("apiVersion", "8.1"),
-            "verify_tls": cred.get("verifyTls", True),
+            "verify_tls": cred.get("verifyTls", False),
             "token": token,
             "token_expires_at": time.time() + 600}, "", False
 
@@ -834,7 +834,7 @@ def scheduler_loop():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "FusionComputeVRMWeb/1.18"
+    server_version = "FusionComputeVRMWeb/1.19"
 
     # 只印 method + path（唔印 query / headers / body），避免洩漏資料
     def log_message(self, fmt, *args):
@@ -941,7 +941,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/health":
-            return self.send_json(200, {"ok": True, "app": "fusioncompute-vrm-web", "version": "1.18"})
+            return self.send_json(200, {"ok": True, "app": "fusioncompute-vrm-web", "version": "1.19"})
 
         if path == "/api/session":
             sid, sess = self.get_session()
@@ -1351,7 +1351,7 @@ class Handler(BaseHTTPRequestHandler):
         user_type = body.get("userType", "2").strip()
         api_version = body.get("apiVersion", "8.1").strip()
         password_mode = body.get("passwordMode", "sha256").strip()
-        verify_tls = body.get("verifyTls") is not False  # 預設驗證
+        verify_tls = body.get("verifyTls") is True  # VRM 自簽證書，預設唔驗證
         if not username or not password:
             return self.send_json(400, {"error": "請輸入用戶名同密碼"})
         if user_type not in ("0", "1", "2"):

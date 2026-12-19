@@ -11,7 +11,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <header class="topbar">
   <div>
     <h1>FusionCompute VRM 控制台</h1>
-    <p class="subtitle">FusionCompute 8.9 · VRM API（7443）· 1.18 磁碟實際佔用 + 篩選排序</p>
+    <p class="subtitle">FusionCompute 8.9 · VRM API（7443）· 1.19 磁碟實際佔用 + 篩選排序</p>
   </div>
   <div id="sessionBox" class="session-box" hidden>
     <span id="sessionInfo"></span>
@@ -66,8 +66,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
         你嘅 Windows 帳號；唔剔就唔儲存，排程要保持登入先執行到）
       </label>
       <label class="check">
-        <input id="skipTlsVerify" type="checkbox">
-        唔驗證 TLS 證書（VRM 自簽證書時用；只限可信內網，正式環境建議用 CA 檔案驗證）
+        <input id="skipTlsVerify" type="checkbox" checked>
+        唔驗證 TLS 證書（VRM 用自簽證書，預設唔驗證；有正式 CA 先取消剔選）
       </label>
       <div id="loginError" class="error" role="alert" hidden></div>
       <div class="actions">

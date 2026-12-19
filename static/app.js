@@ -602,6 +602,7 @@ $("loginForm").addEventListener("submit", async (ev) => {
     errBox.hidden = false;
     return;
   }
+  saveLoginPrefs();
   $("loginBtn").disabled = true;
   $("demoBtn").disabled = true;
   $("loginBtn").textContent = "連接中…";
@@ -647,6 +648,33 @@ $("loginForm").addEventListener("submit", async (ev) => {
 });
 
 $("baseUrl").addEventListener("input", () => { state.warned8443 = false; });
+
+// 記低 VRM 地址等非敏感登入設定，下次開頁自動填返（唔記密碼）
+const LOGIN_PREFS_KEY = "fc-vrm-login-prefs";
+function saveLoginPrefs() {
+  try {
+    localStorage.setItem(LOGIN_PREFS_KEY, JSON.stringify({
+      baseUrl: $("baseUrl").value.trim(),
+      username: $("username").value.trim(),
+      userType: $("userType").value,
+      apiVersion: $("apiVersion").value.trim(),
+      skipTlsVerify: $("skipTlsVerify").checked,
+    }));
+  } catch (_) { /* 私隱模式等情況存唔到就算 */ }
+}
+function restoreLoginPrefs() {
+  try {
+    const prefs = JSON.parse(localStorage.getItem(LOGIN_PREFS_KEY) || "{}");
+    if (prefs.baseUrl) $("baseUrl").value = prefs.baseUrl;
+    if (prefs.username) $("username").value = prefs.username;
+    if (prefs.userType) $("userType").value = prefs.userType;
+    if (prefs.apiVersion) $("apiVersion").value = prefs.apiVersion;
+    if (typeof prefs.skipTlsVerify === "boolean") {
+      $("skipTlsVerify").checked = prefs.skipTlsVerify;
+    }
+  } catch (_) { /* 爛資料就用預設 */ }
+}
+restoreLoginPrefs();
 
 $("demoBtn").addEventListener("click", () => {
   resetRuntimeState();
