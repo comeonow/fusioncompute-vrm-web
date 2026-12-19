@@ -75,8 +75,8 @@ def main():
         results.append(check("後端啟動 + health", bool(health and health.get("ok")),
                              f"port {PORT} 可能被佔用，關咗舊視窗再試"))
         results.append(check(
-            "版本係 1.19（唔係舊版 server 喺度回應）",
-            bool(health and health.get("version") == "1.19"),
+            "版本係 1.20（唔係舊版 server 喺度回應）",
+            bool(health and health.get("version") == "1.20"),
             f"port {PORT} 有舊版行緊，關咗舊視窗再試"))
         if health:
             print(f"      版本 {health.get('version')}")

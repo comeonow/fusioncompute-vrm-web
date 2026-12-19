@@ -628,7 +628,10 @@ $("loginForm").addEventListener("submit", async (ev) => {
       + `（接口版本 ${session.apiVersion}，token 有效期約 `
       + `${Math.round((session.tokenTtlSeconds || 600) / 60)} 分鐘）`);
     startKeepalive();
-    if (session.credentialsSaved === "failed") {
+    if (session.credentialsSaved === "kept-existing") {
+      $("loadStatus").textContent =
+        "注意：已儲存嘅無人值守憑證屬於另一個 VRM／用戶，今次冇覆蓋佢。";
+    } else if (session.credentialsSaved === "failed") {
       $("loadStatus").textContent = "注意：憑證儲存失敗，無人值守模式未啟用。";
     } else if (session.credentialsSaved) {
       $("loadStatus").textContent =
@@ -641,6 +644,7 @@ $("loginForm").addEventListener("submit", async (ev) => {
     errBox.textContent = e.message;
     errBox.hidden = false;
   } finally {
+    $("password").value = "";
     $("loginBtn").disabled = false;
     $("demoBtn").disabled = false;
     $("loginBtn").textContent = "登入並載入資源";

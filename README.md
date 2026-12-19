@@ -1,4 +1,4 @@
-# FusionCompute VRM 網頁控制台（1.19：自簽證書預設唔驗證＋記低地址）
+# FusionCompute VRM 網頁控制台（1.20：保安檢查修復版）
 
 > 非官方社群工具，與華為（Huawei）無關。FusionCompute 為其商標。
 > 快照還原／刪除同定時快照會改動真實 VM，請先用測試 VM 驗證，
@@ -64,11 +64,11 @@ python3 server.py
 
 ## Demo 俾老闆睇：開會前 checklist
 
-1. **前一晚或開會前 30 分鐘**，喺 demo 用嗰部機解壓 1.19，先行一次
+1. **前一晚或開會前 30 分鐘**，喺 demo 用嗰部機解壓 1.20，先行一次
    `python demo-check.py`（Windows）或 `python3 demo-check.py`，
    全部 PASS 先好繼續；有 FAIL 跟提示修。
 2. 雙擊 `start-windows.bat`（或 `./start-mac-linux.sh`），
-   確認瀏覽器開到登入頁、副標題寫住 **1.19**。
+   確認瀏覽器開到登入頁、副標題寫住 **1.20**。
 3. 先撳「**睇示範數據**」行一次全流程：虛擬機 → 快照管理
    （建立一個快照、試還原確認彈窗、取消、全部 VM 快照清單勾選兩個試批量刪除確認）→ 性能圖表
    （主機／VM 切換）→ 主機 → 原始 JSON。示範模式完全唔使網絡，
@@ -451,8 +451,19 @@ TLS 驗證預設開、`VRM_CA_FILE` 指定 CA、回應大小上限照舊。
 - 記低 VRM API 地址（連用戶名、用戶類型、接口版本）喺瀏覽器
   localStorage，下次開頁自動填返，唔使次次打；密碼唔會記。
 
+## 1.20 保安檢查修復
+
+- Host header 白名單擋 DNS rebinding（惡意網站將域名指向 127.0.0.1
+  都入唔到後端）。
+- 登入失敗指數退避（防經後端暴力試密碼／鎖帳號）。
+- 排程檔載入時完整驗證、寫入用隨機 tmp＋0600（防 symlink 覆寫）。
+- 憑證唔會俾另一個 VRM／用戶嘅登入靜默覆蓋。
+- 回傳敏感欄位（password/secret/token 等）一律剷走；代理路徑擋
+  `;` 同控制字元；session 上限同 8 小時絕對過期；性能範圍上限 31 日；
+  HOST 開去非本機地址會出警告；登入失敗都清走密碼欄。
+- 已知取捨：TLS 唔驗證（自簽）即係內網冒充 VRM 可以截到登入 hash，
+  只限可信內網；日後可加證書指紋釘住（TOFU）。
+
 ## 本地測試（Mock VRM）
 
-`tools/mock_vrm.py` 係一個假 VRM API server（標準庫，唔使裝嘢），
-3 部 CNA、10 部 VM，快照／定時排程／性能圖表都可以真操作嚟試，
-唔使連真 VRM。用法見 `tools/MOCK-VRM.md`。
+`tools/mock_vrm.py` 係假 VRM API server，用法見 `tools/MOCK-VRM.md`。

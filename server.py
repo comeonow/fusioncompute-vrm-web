@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FusionCompute VRM 網頁控制台（1.19：requests Session 連線池版）。
+"""FusionCompute VRM 網頁控制台（1.20：requests Session 連線池版）。
 
 依賴：requests（pip install requests）；其餘只用 Python 標準庫。
 架構：瀏覽器 -> 本地後端（127.0.0.1）-> VRM API（https://<VRM>:7443）
@@ -11,8 +11,10 @@
 - 通用代理只准 GET /service/... 路徑（唯讀），唔會俾人亂打其他 URL。
 - 寫入只准快照三個固定操作（建立 / 還原 / 刪除），路徑用 regex 白名單驗證，
   唔係通用寫入代理；還原同刪除喺前端要打 VM 名確認先會送出。
-- TLS 驗證預設開；自簽證書要用戶喺登入頁明確剔「唔驗證」先會跳過，
-  或者用環境變數 VRM_CA_FILE 指定 CA 檔案（推薦）。
+- VRM 用自簽證書，TLS 驗證預設唔開（登入頁可取消剔選改用 CA 驗證，
+  或用環境變數 VRM_CA_FILE）。唔驗證即係內網有人冒充 VRM 可以截到
+  登入 hash，只限可信內網使用。
+- Host header 白名單（localhost/127.0.0.1）擋 DNS rebinding。
 """
 import hashlib
 import json
@@ -109,11 +111,13 @@ def validate_service_path(raw):
     """通用代理只准 /service/... 唯讀路徑。回傳 (path, error)。"""
     if not raw or not raw.startswith("/service/"):
         return None, "只准存取 /service/ 開頭嘅 VRM API 路徑"
-    if "\\" in raw or "#" in raw or "//" in raw:
+    if "\\" in raw or "#" in raw or "//" in raw or ";" in raw:
         return None, "API 路徑格式唔啱"
     if any(ord(c) < 32 for c in raw):
         return None, "API 路徑格式唔啱"
     decoded = urllib.parse.unquote(raw)
+    if any(ord(c) < 32 for c in decoded) or ";" in decoded:
+        return None, "API 路徑格式唔啱"
     if "\\" in decoded or "//" in decoded.split("?", 1)[0]:
         return None, "API 路徑格式唔啱"
     parts = decoded.split("?", 1)[0].split("/")
@@ -197,13 +201,17 @@ def body_error_code(body):
     return None
 
 
+SENSITIVE_KEY_RE = re.compile(
+    r"password|secret|token|privatekey|credential", re.I)
+
+
 def scrub_sensitive(obj):
     """VM detail=2 回應帶 vncAcessInfo（含 VNC 密碼）同 osOptions.password，
     唔好俾佢哋去到瀏覽器 / 原始 JSON 分頁，後端先剷走。"""
     if isinstance(obj, dict):
         return {k: scrub_sensitive(v) for k, v in obj.items()
-                if k not in ("vncAcessInfo", "vncPassword")
-                and not (k == "password")}
+                if k != "vncAcessInfo"
+                and not SENSITIVE_KEY_RE.search(str(k))}
     if isinstance(obj, list):
         return [scrub_sensitive(v) for v in obj]
     return obj
@@ -486,10 +494,17 @@ def load_schedules():
         for x in data:
             if not isinstance(x, dict):
                 continue
-            if not all(x.get(k) for k in
-                       ("id", "name", "siteId", "freq", "time",
-                        "baseUrl", "username")) or not isinstance(
-                            x.get("vms"), list):
+            if (not all(x.get(k) for k in
+                        ("id", "name", "siteId", "freq", "time",
+                         "baseUrl", "username"))
+                    or not isinstance(x.get("vms"), list)
+                    or x.get("freq") not in ("hourly", "daily", "weekly")
+                    or not ID_RE.match(str(x.get("siteId", "")))
+                    or validate_base_url(str(x.get("baseUrl", "")))[1]
+                    or not all(isinstance(v, dict)
+                               and ID_RE.match(str(v.get("id", "")))
+                               for v in x.get("vms") or [])
+                    or not (0 <= int(x.get("keep") or 0) <= 100)):
                 # 爛記錄停用隔離，唔好令 tick 永遠重試/操作拋例外
                 x["enabled"] = False
                 x["lastStatus"] = "error"
@@ -512,9 +527,11 @@ def load_schedules():
 
 
 def save_schedules(items):
-    tmp = SCHEDULES_FILE.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(items, ensure_ascii=False, indent=1),
-                   encoding="utf-8")
+    tmp = SCHEDULES_FILE.with_name(
+        SCHEDULES_FILE.name + f".tmp-{secrets.token_hex(4)}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(items, ensure_ascii=False, indent=1))
     tmp.replace(SCHEDULES_FILE)
 
 
@@ -675,6 +692,7 @@ def _mark_schedule_missed(sched, message):
 
 SCHED_RUNNING = set()          # 執行緊嘅排程 id，防重入
 AUTH_COOLDOWN = {}             # (baseUrl, username) -> 冷卻到期時間
+LOGIN_FAILS = {}               # (baseUrl, username) -> (失敗次數, 下次可試時間)
 AUTH_COOLDOWN_SECONDS = 60 * 60
 
 
@@ -834,7 +852,15 @@ def scheduler_loop():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "FusionComputeVRMWeb/1.19"
+    server_version = "FusionComputeVRMWeb/1.20"
+    timeout = 30
+
+    def host_allowed(self):
+        # DNS rebinding 防禦：Host 唔係本機名就拒絕，惡意網站將域名
+        # rebind 去 127.0.0.1 都入唔到（Origin/Host 都係攻擊者控制）。
+        host = (self.headers.get("Host") or "").strip().lower()
+        name = host.rsplit(":", 1)[0].strip("[]") if ":" in host else host
+        return name in ("localhost", "127.0.0.1", "::1")
 
     # 只印 method + path（唔印 query / headers / body），避免洩漏資料
     def log_message(self, fmt, *args):
@@ -890,7 +916,8 @@ class Handler(BaseHTTPRequestHandler):
         sess = SESSIONS.get(sid)
         if not sess:
             return None, None
-        if time.time() > sess["expires_at"]:
+        if (time.time() > sess["expires_at"]
+                or time.time() - sess.get("created_at", 0) > 8 * 3600):
             SESSIONS.pop(sid, None)
             return None, None
         sess["expires_at"] = time.time() + SESSION_TTL  # 滑動續期
@@ -905,6 +932,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- GET ----------
     def do_GET(self):
+        if not self.host_allowed():
+            return self.send_json(403, {"error": "Host 唔啱，已拒絕"})
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
@@ -941,7 +970,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/health":
-            return self.send_json(200, {"ok": True, "app": "fusioncompute-vrm-web", "version": "1.19"})
+            return self.send_json(200, {"ok": True, "app": "fusioncompute-vrm-web", "version": "1.20"})
 
         if path == "/api/session":
             sid, sess = self.get_session()
@@ -1116,6 +1145,12 @@ class Handler(BaseHTTPRequestHandler):
         urn = body.get("urn", "")
         metric_ids = body.get("metricIds", [])
         start_time = body.get("startTime")
+        _et = body.get("endTime")
+        if (isinstance(start_time, bool) or isinstance(_et, bool)
+                or not isinstance(start_time, (int, float))
+                or not isinstance(_et, (int, float))
+                or _et <= start_time or _et - start_time > 31 * 86400):
+            return self.send_json(400, {"error": "性能時間範圍唔啱（最多 31 日）"})
         end_time = body.get("endTime")
         interval = body.get("interval")
         if not isinstance(site_id, str) or not ID_RE.match(site_id):
@@ -1292,6 +1327,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- POST ----------
     def do_POST(self):
+        if not self.host_allowed():
+            return self.send_json(403, {"error": "Host 唔啱，已拒絕"})
         path = urllib.parse.urlparse(self.path).path
         if path not in ("/api/login", "/api/logout",
                         "/api/snapshot/create", "/api/snapshot/restore",
@@ -1370,6 +1407,11 @@ class Handler(BaseHTTPRequestHandler):
         else:
             headers["X-Auth-Key"] = password
             headers["X-ENCRYPT-ALGORITHM"] = "1"  # 官方文件：1 = 明文
+        fail_key = (base_url, username)
+        fails, next_try = LOGIN_FAILS.get(fail_key, (0, 0))
+        if time.time() < next_try:
+            return self.send_json(429, {"error":
+                f"登入失敗次數太多，請等 {int(next_try - time.time()) + 1} 秒再試"})
         remember = body.get("rememberCredentials") is True
         cred_password = password if remember else None
         password = None  # 盡快放低明文引用
@@ -1400,9 +1442,12 @@ class Handler(BaseHTTPRequestHandler):
                 f"連唔到 VRM（{base_url}）：{e}。請檢查 IP、7443 port 同防火牆。"})
 
         if status >= 300:
+            fails += 1
+            LOGIN_FAILS[fail_key] = (
+                fails, time.time() + min(60, 2 ** min(fails, 6)))
             return self.send_json(status, {
                 "error": "登入失敗：" + upstream_error_message(resp_body),
-                "upstream": resp_body})
+                "upstream": scrub_sensitive(resp_body)})
         # 官方文件 6.1.2：密碼要改/已過期會 HTTP 200 + errorCode
         # 10100108 / 10100109，唔處理會誤報做 version 問題。
         login_code = body_error_code(resp_body)
@@ -1430,6 +1475,9 @@ class Handler(BaseHTTPRequestHandler):
         now = time.time()
         for old_sid in [k for k, v in SESSIONS.items() if now > v["expires_at"]]:
             SESSIONS.pop(old_sid, None)
+        LOGIN_FAILS.pop(fail_key, None)
+        while len(SESSIONS) >= 20:
+            SESSIONS.pop(next(iter(SESSIONS)), None)
         sid = secrets.token_urlsafe(32)
         SESSIONS[sid] = {
             "base_url": base_url,
@@ -1440,17 +1488,24 @@ class Handler(BaseHTTPRequestHandler):
             "token": token,
             "token_expires_at": now + token_ttl,
             "expires_at": time.time() + SESSION_TTL,
+            "created_at": now,
         }
         cred_method = ""
         if cred_password:
-            try:
+            existing = credentials_status()
+            if (existing.get("saved")
+                    and (existing.get("baseUrl") != base_url
+                         or existing.get("username") != username)):
+                cred_method = "kept-existing"
+            else:
+              try:
                 cred_method = save_credentials({
                     "baseUrl": base_url, "username": username,
                     "password": cred_password, "userType": user_type,
                     "apiVersion": api_version,
                     "passwordMode": password_mode,
                     "verifyTls": verify_tls})
-            except Exception:
+              except Exception:
                 cred_method = "failed"
             cred_password = None
         return self.send_json(200, {
@@ -1493,6 +1548,9 @@ def main():
     print(f"FusionCompute VRM 網頁控制台：{url}")
     if actual_port != PORT:
         print(f"注意：{PORT} 已被佔用（可能舊版仲行緊），今次用 {actual_port}，請開上面條 URL。")
+    if HOST not in ("127.0.0.1", "localhost", "::1"):
+        print("警告：HOST 唔係本機地址，登入密碼同 session 會經網絡明文傳送，"
+              "只限可信網絡，唔好對互聯網開放！")
     print("按 Ctrl+C 停止。預設只限本機存取。")
     if os.environ.get("OPEN_BROWSER") == "1":
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
