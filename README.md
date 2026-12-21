@@ -1,4 +1,4 @@
-# FusionCompute VRM 網頁控制台（1.21：大量 VM 平行載入）
+# FusionCompute VRM 網頁控制台（1.22：隨機 port）
 
 > 非官方社群工具，與華為（Huawei）無關。FusionCompute 為其商標。
 > 快照還原／刪除同定時快照會改動真實 VM，請先用測試 VM 驗證，
@@ -26,7 +26,7 @@
 所以架構係：
 
 ```
-瀏覽器 ──> 本地後端 server.py（127.0.0.1:8765）──> VRM API https://<VRM浮動IP>:7443
+瀏覽器 ──> 本地後端 server.py（127.0.0.1:隨機 port）──> VRM API https://<VRM浮動IP>:7443
               （token 只存後端記憶體）                    POST /service/session 登入
                                                            GET  /service/sites/...
 ```
@@ -48,7 +48,7 @@ python server.py
 python3 server.py
 ```
 
-然後瀏覽器開 <http://127.0.0.1:8765>（如果 8765 俾舊版佔住，
+然後瀏覽器開啟動訊息顯示嘅 URL（port 每次隨機 10000–20000，
 會自動用 8766 起，啟動視窗會顯示實際 URL，跟住開就得），填：
 
 | 欄位 | 填咩 |
@@ -64,11 +64,11 @@ python3 server.py
 
 ## Demo 俾老闆睇：開會前 checklist
 
-1. **前一晚或開會前 30 分鐘**，喺 demo 用嗰部機解壓 1.21，先行一次
+1. **前一晚或開會前 30 分鐘**，喺 demo 用嗰部機解壓 1.22，先行一次
    `python demo-check.py`（Windows）或 `python3 demo-check.py`，
    全部 PASS 先好繼續；有 FAIL 跟提示修。
 2. 雙擊 `start-windows.bat`（或 `./start-mac-linux.sh`），
-   確認瀏覽器開到登入頁、副標題寫住 **1.21**。
+   確認瀏覽器開到登入頁、副標題寫住 **1.22**。
 3. 先撳「**睇示範數據**」行一次全流程：虛擬機 → 快照管理
    （建立一個快照、試還原確認彈窗、取消、全部 VM 快照清單勾選兩個試批量刪除確認）→ 性能圖表
    （主機／VM 切換）→ 主機 → 原始 JSON。示範模式完全唔使網絡，
@@ -233,7 +233,7 @@ Token 有效期跟官方文件 6.1.2 係 600,000 ms（10 分鐘，登入回應 `
 - 通用代理只准 `GET /service/...`，唔可以借佢打其他內網地址。
 - 寫入只准快照建立／還原／刪除（包括定時快照建立同保留清理刪除），後端用白名單驗證
   站點、VM 同快照 URI 格式，唔係通用寫入代理。
-- 改 port：`PORT=9000 python3 server.py`。
+- 指定 port：`PORT=12345 python3 server.py`（唔指定就隨機 10000–20000）。
 
 ## 檔案
 
@@ -470,6 +470,12 @@ TLS 驗證預設開、`VRM_CA_FILE` 指定 CA、回應大小上限照舊。
 總數，其餘最多 6 頁同時攞），載入狀態顯示進度；搜尋文字快取，
 打字過濾唔使每次重新序列化全部 VM。
 
+## 1.22 隨機 port
+
+後端預設用隨機 port（10000–20000），唔再固定 8765；啟動訊息會顯示
+實際 URL，start script 會自動開瀏覽器。想固定就 `PORT=12345` 指定。
+登入地址等設定改存後端 `login-prefs.json`，port 變都記得返。
+
 ## 本地測試（Mock VRM）
 
-`tools/mock_vrm.py` 係假 VRM API server，用法見 `tools/MOCK-VRM.md`。
+`tools/mock_vrm.py` 係假 VRM API server（預設 10 CNA／1000 VM），用法見 `tools/MOCK-VRM.md`。

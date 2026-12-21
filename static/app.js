@@ -688,32 +688,30 @@ $("loginForm").addEventListener("submit", async (ev) => {
 
 $("baseUrl").addEventListener("input", () => { state.warned8443 = false; });
 
-// 記低 VRM 地址等非敏感登入設定，下次開頁自動填返（唔記密碼）
-const LOGIN_PREFS_KEY = "fc-vrm-login-prefs";
+// 記低 VRM 地址等非敏感登入設定（存後端檔案，port 每次隨機都唔會唔見；唔記密碼）
+function applyLoginPrefs(prefs) {
+  if (!prefs) return;
+  if (prefs.baseUrl) $("baseUrl").value = prefs.baseUrl;
+  if (prefs.username) $("username").value = prefs.username;
+  if (prefs.userType) $("userType").value = prefs.userType;
+  if (prefs.apiVersion) $("apiVersion").value = prefs.apiVersion;
+  if (typeof prefs.skipTlsVerify === "boolean") {
+    $("skipTlsVerify").checked = prefs.skipTlsVerify;
+  }
+}
 function saveLoginPrefs() {
-  try {
-    localStorage.setItem(LOGIN_PREFS_KEY, JSON.stringify({
-      baseUrl: $("baseUrl").value.trim(),
-      username: $("username").value.trim(),
-      userType: $("userType").value,
-      apiVersion: $("apiVersion").value.trim(),
-      skipTlsVerify: $("skipTlsVerify").checked,
-    }));
-  } catch (_) { /* 私隱模式等情況存唔到就算 */ }
+  const prefs = {
+    baseUrl: $("baseUrl").value.trim(),
+    username: $("username").value.trim(),
+    userType: $("userType").value,
+    apiVersion: $("apiVersion").value.trim(),
+    skipTlsVerify: $("skipTlsVerify").checked,
+  };
+  apiJson("/api/login-prefs", {
+    method: "POST", body: JSON.stringify(prefs),
+  }).catch(() => { /* 存唔到就算，唔好擋登入 */ });
 }
-function restoreLoginPrefs() {
-  try {
-    const prefs = JSON.parse(localStorage.getItem(LOGIN_PREFS_KEY) || "{}");
-    if (prefs.baseUrl) $("baseUrl").value = prefs.baseUrl;
-    if (prefs.username) $("username").value = prefs.username;
-    if (prefs.userType) $("userType").value = prefs.userType;
-    if (prefs.apiVersion) $("apiVersion").value = prefs.apiVersion;
-    if (typeof prefs.skipTlsVerify === "boolean") {
-      $("skipTlsVerify").checked = prefs.skipTlsVerify;
-    }
-  } catch (_) { /* 爛資料就用預設 */ }
-}
-restoreLoginPrefs();
+apiJson("/api/login-prefs").then(applyLoginPrefs).catch(() => {});
 
 $("demoBtn").addEventListener("click", () => {
   resetRuntimeState();

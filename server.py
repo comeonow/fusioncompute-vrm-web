@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FusionCompute VRM 網頁控制台（1.21：requests Session 連線池版）。
+"""FusionCompute VRM 網頁控制台（1.22：requests Session 連線池版）。
 
 依賴：requests（pip install requests）；其餘只用 Python 標準庫。
 架構：瀏覽器 -> 本地後端（127.0.0.1）-> VRM API（https://<VRM>:7443）
@@ -70,7 +70,7 @@ STATIC = {
     "/static/style.css": (ROOT / "static" / "style.css", "text/css; charset=utf-8"),
 }
 HOST = os.environ.get("HOST", "127.0.0.1")
-PORT = int(os.environ.get("PORT", "8765"))
+PORT = int(os.environ.get("PORT", "0"))  # 0 = 隨機 10000-20000
 CA_FILE = os.environ.get("VRM_CA_FILE", "").strip()
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "") == "1"
 SESSION_TTL = 30 * 60  # 秒；本地 session 上限。VRM token 有效期跟官方文件
@@ -227,6 +227,8 @@ def scrub_sensitive(obj):
 import base64
 import hmac as _hmac
 
+LOGIN_PREFS_FILE = Path(os.environ.get(
+    "LOGIN_PREFS_FILE", str(ROOT / "login-prefs.json")))
 CREDENTIALS_FILE = Path(os.environ.get(
     "CREDENTIALS_FILE", str(ROOT / "credentials.enc.json")))
 CREDENTIALS_KEY_FILE = Path(os.environ.get(
@@ -852,7 +854,7 @@ def scheduler_loop():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "FusionComputeVRMWeb/1.21"
+    server_version = "FusionComputeVRMWeb/1.22"
     timeout = 30
 
     def host_allowed(self):
@@ -969,8 +971,19 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
 
+        if path == "/api/login-prefs":
+            try:
+                prefs = json.loads(LOGIN_PREFS_FILE.read_text(encoding="utf-8"))
+                if not isinstance(prefs, dict):
+                    prefs = {}
+            except Exception:
+                prefs = {}
+            return self.send_json(200, {k: prefs.get(k, "") for k in
+                ("baseUrl", "username", "userType", "apiVersion",
+                 "skipTlsVerify")})
+
         if path == "/api/health":
-            return self.send_json(200, {"ok": True, "app": "fusioncompute-vrm-web", "version": "1.21"})
+            return self.send_json(200, {"ok": True, "app": "fusioncompute-vrm-web", "version": "1.22"})
 
         if path == "/api/session":
             sid, sess = self.get_session()
@@ -1334,7 +1347,7 @@ class Handler(BaseHTTPRequestHandler):
                         "/api/snapshot/create", "/api/snapshot/restore",
                         "/api/snapshot/delete", "/api/perf/history",
                         "/api/schedules", "/api/schedules/action",
-                        "/api/credentials/delete"):
+                        "/api/credentials/delete", "/api/login-prefs"):
             return self.send_json(404, {"error": "Not found"})
         if not self.check_same_origin():
             return self.send_json(403, {"error": "請求來源唔啱，已拒絕"})
@@ -1344,6 +1357,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.handle_perf_history()
         if path in ("/api/schedules", "/api/schedules/action"):
             return self.handle_schedules(path)
+        if path == "/api/login-prefs":
+            body = self.read_json_body()
+            if body is None:
+                return self.send_json(400, {"error": "請求格式唔啱"})
+            prefs = {k: str(body.get(k, ""))[:300] for k in
+                     ("baseUrl", "username", "userType", "apiVersion")}
+            prefs["skipTlsVerify"] = body.get("skipTlsVerify") is True
+            try:
+                tmp = LOGIN_PREFS_FILE.with_name(
+                    LOGIN_PREFS_FILE.name + f".tmp-{secrets.token_hex(4)}")
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(json.dumps(prefs, ensure_ascii=False))
+                tmp.replace(LOGIN_PREFS_FILE)
+            except OSError:
+                return self.send_json(500, {"error": "儲存登入設定失敗"})
+            return self.send_json(200, {"ok": True})
         if path == "/api/credentials/delete":
             _, sess = self.get_session()
             if not sess:
@@ -1519,9 +1549,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    # 冇指定 PORT 時，8765 俾舊版佔住就自動試下一個，demo 嗰陣唔好死喺度；
+    # 冇指定 PORT 時隨機用 10000-20000 之間嘅 port，撞咗就再抽；
     # 有指定 PORT 就照用，失敗即刻講明。
-    candidates = [PORT] if os.environ.get("PORT") else list(range(PORT, PORT + 21))
+    if os.environ.get("PORT"):
+        candidates = [PORT]
+    else:
+        candidates = [10000 + secrets.randbelow(10001) for _ in range(50)]
     server = None
     last_error = None
     for port in candidates:
@@ -1535,7 +1568,7 @@ def main():
         print(f"啟動失敗：{HOST}:{candidates[0]}"
               + (f"–{candidates[-1]}" if len(candidates) > 1 else "")
               + f" 全部用唔到（{last_error}）。")
-        print("可能舊版仲行緊，請先關咗舊視窗，或者用 PORT=9000 python server.py 換 port。")
+        print("可能舊版仲行緊，請先關咗舊視窗，或者用 PORT=12345 python server.py 指定 port。")
         raise SystemExit(1)
     if acquire_scheduler_lock():
         threading.Thread(target=scheduler_loop, daemon=True,
@@ -1546,8 +1579,8 @@ def main():
     actual_port = server.server_address[1]
     url = f"http://{HOST}:{actual_port}"
     print(f"FusionCompute VRM 網頁控制台：{url}")
-    if actual_port != PORT:
-        print(f"注意：{PORT} 已被佔用（可能舊版仲行緊），今次用 {actual_port}，請開上面條 URL。")
+    if os.environ.get("PORT") and actual_port != PORT:
+        print(f"注意：{PORT} 已被佔用，今次用 {actual_port}，請開上面條 URL。")
     if HOST not in ("127.0.0.1", "localhost", "::1"):
         print("警告：HOST 唔係本機地址，登入密碼同 session 會經網絡明文傳送，"
               "只限可信網絡，唔好對互聯網開放！")

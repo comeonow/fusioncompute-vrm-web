@@ -4,3 +4,4 @@ schedules.json
 schedules.corrupt-*.json
 credentials.enc.json
 credentials.key
+login-prefs.json
