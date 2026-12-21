@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FusionCompute VRM 網頁控制台（1.23：requests Session 連線池版）。
+"""FusionCompute VRM 網頁控制台（1.24：requests Session 連線池版）。
 
 依賴：requests（pip install requests）；其餘只用 Python 標準庫。
 架構：瀏覽器 -> 本地後端（127.0.0.1）-> VRM API（https://<VRM>:7443）
@@ -852,7 +852,7 @@ def scheduler_loop():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "FusionComputeVRMWeb/1.23"
+    server_version = "FusionComputeVRMWeb/1.24"
     timeout = 30
 
     def host_allowed(self):
@@ -970,7 +970,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/health":
-            return self.send_json(200, {"ok": True, "app": "fusioncompute-vrm-web", "version": "1.23"})
+            return self.send_json(200, {"ok": True, "app": "fusioncompute-vrm-web", "version": "1.24"})
 
         if path == "/api/session":
             sid, sess = self.get_session()
@@ -1143,6 +1143,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(400, {"error": "請求格式唔啱"})
         site_id = body.get("siteId", "")
         urn = body.get("urn", "")
+        urns = body.get("urns") or ([urn] if urn else [])
         metric_ids = body.get("metricIds", [])
         start_time = body.get("startTime")
         _et = body.get("endTime")
@@ -1155,9 +1156,11 @@ class Handler(BaseHTTPRequestHandler):
         interval = body.get("interval")
         if not isinstance(site_id, str) or not ID_RE.match(site_id):
             return self.send_json(400, {"error": "站點 ID 格式唔啱"})
-        if not isinstance(urn, str) or not re.match(
-                r"^urn:sites:[A-Za-z0-9._-]+:(hosts|vms):[A-Za-z0-9._-]+$", urn):
-            return self.send_json(400, {"error": "對象 URN 格式唔啱"})
+        if (not isinstance(urns, list) or not urns or len(urns) > 50
+                or not all(isinstance(u, str) and re.match(
+                    r"^urn:sites:[A-Za-z0-9._-]+:(hosts|vms):[A-Za-z0-9._-]+$",
+                    u) for u in urns)):
+            return self.send_json(400, {"error": "對象 URN 格式唔啱（最多 50 個）"})
         if (not isinstance(metric_ids, list) or not metric_ids
                 or len(metric_ids) > 12
                 or not all(isinstance(m, str)
@@ -1179,10 +1182,10 @@ class Handler(BaseHTTPRequestHandler):
 
         def query(ids):
             payload = [{
-                "urn": urn, "metricId": m,
+                "urn": u, "metricId": m,
                 "startTime": str(start_time), "endTime": str(end_time),
                 "interval": str(interval), "statisticMethod": "average",
-            } for m in ids]
+            } for u in urns for m in ids]
             return upstream_request("POST", sess["base_url"], upath, headers,
                                     sess["verify_tls"], data=payload)
 

@@ -2371,21 +2371,21 @@ function analyzeVms() {
     const vcpu = vmVcpu(vm);
     const memGB = vmMemGB(vm);
     if (status && status !== "running") {
-      findings.push({ vm: name, type: "已停止", level: "中",
+      findings.push({ vmObj: vm, vm: name, type: "已停止", level: "中",
         detail: `狀態 ${status}，磁碟仍佔 datastore`,
         reclaim: "磁碟空間（確認無用後刪除）" });
       continue;
     }
     if (cpu !== null && mem !== null && cpu < 5 && mem < 20) {
-      findings.push({ vm: name, type: "疑似閒置", level: "高",
+      findings.push({ vmObj: vm, vm: name, type: "疑似閒置", level: "高",
         detail: `CPU ${cpu}%、記憶體 ${mem}%（即時取樣）`,
         reclaim: `${vcpu ?? "?"} vCPU / ${memGB ? memGB.toFixed(0) : "?"} GB 記憶體` });
     } else if (vcpu !== null && vcpu >= 8 && cpu !== null && cpu < 10) {
-      findings.push({ vm: name, type: "CPU 超配", level: "中",
+      findings.push({ vmObj: vm, vm: name, type: "CPU 超配", level: "中",
         detail: `${vcpu} vCPU 但 CPU 用量 ${cpu}%（即時取樣）`,
         reclaim: `可考慮減至 ${Math.max(2, Math.ceil(vcpu / 2))} vCPU` });
     } else if (memGB !== null && memGB >= 32 && mem !== null && mem < 25) {
-      findings.push({ vm: name, type: "記憶體超配", level: "中",
+      findings.push({ vmObj: vm, vm: name, type: "記憶體超配", level: "中",
         detail: `${memGB.toFixed(0)} GB 但用量 ${mem}%（即時取樣）`,
         reclaim: `可考慮減至 ${Math.max(4, Math.ceil(memGB / 2))} GB` });
     }
@@ -2415,7 +2415,18 @@ function snapshotGovernance() {
 function renderOptimize() {
   const wrap = $("optimizeWrap");
   if (!wrap) return;
-  const findings = analyzeVms();
+  let findings = analyzeVms();
+  if (state.optPeaks) {
+    findings = findings.filter((f) => {
+      const peak = state.optPeaks[f.vm];
+      if (!peak) return true;
+      f.detail += `；全日最高 CPU ${peak.cpu}%、記憶體 ${peak.mem}%`;
+      if (f.type === "疑似閒置") return peak.cpu < 20 && peak.mem < 50;
+      if (f.type === "CPU 超配") return peak.cpu < 20;
+      if (f.type === "記憶體超配") return peak.mem < 50;
+      return true;
+    });
+  }
   const gov = snapshotGovernance();
   const vms = rowsOf("vms");
   const stopped = findings.filter((f) => f.type === "已停止").length;
@@ -2432,8 +2443,11 @@ function renderOptimize() {
   const topRows = gov.top.map(([name, mb]) =>
     `<tr><td>${esc(name)}</td><td>${(mb / 1024).toFixed(1)} GB</td></tr>`).join("");
   wrap.innerHTML = `
-    <p class="hint">唯讀分析，唔會郁任何 VM。CPU/記憶體係即時取樣，唔代表長期用量——
-    閒置/超配只係「疑似」，落決定前請睇性能圖表確認一段時間。</p>
+    <p class="hint">唯讀分析，唔會郁任何 VM。初步篩選用即時取樣；撳「全日最高用量確認」
+    會查候選 VM 過去 24 小時 CPU/記憶體最高值，最高都低先算確認閒置/超配，
+    全日有忙過嘅會自動剔走。</p>
+    <p><button type="button" id="optPeakBtn" class="ghost">全日最高用量確認（24 小時）</button>
+    <span id="optPeakStatus" class="hint">${esc(state.optPeakStatus || "")}</span></p>
     <div class="summary">${cards}</div>
     <h3>閒置 / 超配 / 已停止 VM（${findings.length} 部）</h3>
     ${findings.length ? `<table><thead><tr><th>VM</th><th>類型</th><th>優先</th><th>依據</th><th>可回收</th></tr></thead><tbody>${rows}</tbody></table>` : "<p class='hint'>冇發現。</p>"}
@@ -2450,6 +2464,7 @@ function renderOptimize() {
     await loadAllSnapshots();
     if (state.tab === "optimize") renderOptimize();
   });
+  $("optPeakBtn").addEventListener("click", confirmDailyPeaks);
   $("optExportBtn").addEventListener("click", () => {
     downloadCsv("系統優化建議.csv",
       [["VM", "類型", "優先", "依據", "可回收"],
@@ -2488,3 +2503,55 @@ $("exportCsvBtn").addEventListener("click", () => {
   downloadCsv(`${tab}.csv`, [cols.map(([label]) => label),
     ...rows.map((r) => cols.map(([, fn]) => strip(fn(r))))]);
 });
+
+async function confirmDailyPeaks() {
+  const btn = $("optPeakBtn");
+  const status = $("optPeakStatus");
+  const candidates = analyzeVms().filter((f) => f.type !== "已停止");
+  if (!candidates.length) { status.textContent = "冇候選 VM 需要確認。"; return; }
+  btn.disabled = true;
+  state.optPeaks = {};
+  const end = Math.floor(Date.now() / 1000);
+  const start = end - 86400;
+  let done = 0;
+  try {
+    for (let i = 0; i < candidates.length; i += 25) {
+      const chunk = candidates.slice(i, i + 25);
+      const urnOf = (f) => pick(f.vmObj, ["urn"])
+        || `urn:sites:${state.siteId}:vms:${vmUriOf(f.vmObj).split("/").pop()}`;
+      if (state.demo) {
+        for (const f of chunk) {
+          const seed = [...f.vm].reduce((a, c) => a + c.charCodeAt(0), 0);
+          state.optPeaks[f.vm] = { cpu: seed % 30, mem: seed % 60 };
+        }
+      } else {
+        const resp = await apiJson("/api/perf/history", {
+          method: "POST",
+          body: JSON.stringify({ siteId: state.siteId,
+            urns: chunk.map(urnOf), metricIds: ["cpu_usage", "mem_usage"],
+            startTime: start, endTime: end, interval: 300 }),
+        });
+        const items = (resp.upstream && resp.upstream.items) || [];
+        for (const f of chunk) {
+          const urn = urnOf(f);
+          const peakOf = (metric) => {
+            const item = items.find((it) => it && it.urn === urn
+              && it.metricId === metric);
+            const vals = ((item && item.metricValue) || [])
+              .map((pt) => Number(pt && (pt.value ?? pt.metricValue)))
+              .filter(Number.isFinite);
+            return vals.length ? Math.round(Math.max(...vals) * 10) / 10 : null;
+          };
+          const cpu = peakOf("cpu_usage"), mem = peakOf("mem_usage");
+          if (cpu !== null && mem !== null) state.optPeaks[f.vm] = { cpu, mem };
+        }
+      }
+      done += chunk.length;
+      status.textContent = `查全日最高用量中… ${done}/${candidates.length} 部候選 VM`;
+    }
+    state.optPeakStatus = `已用全日最高用量確認 ${Object.keys(state.optPeaks).length} 部候選 VM（24 小時，5 分鐘粒度平均值嘅最高）`;
+  } catch (e) {
+    state.optPeakStatus = `全日最高用量查詢失敗：${e.message}（清單維持即時取樣結果）`;
+  }
+  if (state.tab === "optimize") renderOptimize();
+}
