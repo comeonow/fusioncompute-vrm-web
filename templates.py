@@ -11,7 +11,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <header class="topbar">
   <div>
     <h1>FusionCompute VRM 控制台</h1>
-    <p class="subtitle">FusionCompute 8.9 · VRM API（7443）· 1.21 磁碟實際佔用 + 篩選排序</p>
+    <p class="subtitle">FusionCompute 8.9 · VRM API（7443）· 1.23 磁碟實際佔用 + 篩選排序</p>
   </div>
   <div id="sessionBox" class="session-box" hidden>
     <span id="sessionInfo"></span>
@@ -85,6 +85,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </label>
       <label class="grow">搜尋目前分頁
         <input id="searchInput" type="search" placeholder="輸入名稱 / 狀態 / 主機…">
+        <button type="button" id="exportCsvBtn" class="ghost">匯出 CSV</button>
       </label>
       <label>狀態篩選
         <select id="statusFilter"><option value="">全部狀態</option></select>
@@ -98,6 +99,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <button type="button" data-tab="vms" class="active">虛擬機</button>
       <button type="button" data-tab="snapshots">快照管理</button>
       <button type="button" data-tab="performance">性能圖表</button>
+      <button type="button" data-tab="optimize">系統優化建議</button>
       <button type="button" data-tab="hosts">主機</button>
       <button type="button" data-tab="clusters">集群</button>
       <button type="button" data-tab="datastores">數據存儲</button>
@@ -238,7 +240,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <h3>今次操作紀錄</h3>
         <ul id="opLog" class="op-log"><li>暫時冇操作</li></ul>
       </div>
-      <div id="perfWrap" hidden>
+      <div id="optimizeWrap" hidden></div>
+    <div id="perfWrap" hidden>
         <p class="hint">
           先試 VRM 性能接口攞歷史曲線；攞唔到就自動改用本地採樣
           （定時重新查主機／VM 清單嘅即時使用率，喺瀏覽器累積畫圖，關頁就冇）。

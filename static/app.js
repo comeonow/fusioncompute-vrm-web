@@ -362,10 +362,10 @@ function populateStatusFilter(rows) {
 
 function renderTable() {
   const tab = state.tab;
-  const searchUsable = !["performance", "raw"].includes(tab)
+  const searchUsable = !["performance", "raw", "optimize"].includes(tab)
     && !(tab === "snapshots" && state.snapMode === "sched");
   $("searchInput").disabled = !searchUsable;
-  $("statusFilter").disabled = ["snapshots", "performance", "raw"].includes(tab);
+  $("statusFilter").disabled = ["snapshots", "performance", "raw", "optimize"].includes(tab);
   $("searchInput").placeholder = searchUsable
     ? "輸入名稱 / 狀態 / 主機…" : "呢個分頁唔用搜尋";
   const errBox = $("tabError");
@@ -379,10 +379,21 @@ function renderTable() {
     $("tableWrap").hidden = true;
     $("rawWrap").hidden = true;
     $("perfWrap").hidden = true;
+    $("optimizeWrap").hidden = true;
     $("snapshotWrap").hidden = false;
     renderSnapshots();
     return;
   }
+  if (tab === "optimize") {
+    $("tableWrap").hidden = true;
+    $("rawWrap").hidden = true;
+    $("perfWrap").hidden = true;
+    $("snapshotWrap").hidden = true;
+    $("optimizeWrap").hidden = false;
+    renderOptimize();
+    return;
+  }
+  $("optimizeWrap").hidden = true;
   if (tab === "performance") {
     $("tableWrap").hidden = true;
     $("rawWrap").hidden = true;
@@ -2331,3 +2342,149 @@ $("loginForm").addEventListener("submit", () => { userStartedFlow = true; });
     errBox.hidden = false;
   }
 })();
+
+
+// ---------- 系統優化建議（唯讀分析，唔郁任何 VM）----------
+function vmNum(vm, keys) {
+  const n = Number(pick(vm, keys));
+  return Number.isFinite(n) ? n : null;
+}
+function vmVcpu(vm) {
+  return vmNum(vm, ["vmConfig.cpu.quantity", "config.cpu.quantity",
+                    "cpuQuantity", "vcpu"]);
+}
+function vmMemGB(vm) {
+  const mb = vmNum(vm, ["vmConfig.memory.quantityMB",
+                        "config.memory.quantityMB", "memoryMB", "memSizeMB"]);
+  if (mb) return mb / 1024;
+  const gb = vmNum(vm, ["memoryQuantityGB", "memQuantityGB"]);
+  return gb;
+}
+function analyzeVms() {
+  const vms = rowsOf("vms");
+  const findings = [];
+  for (const vm of vms) {
+    const name = pick(vm, ["name"]) || vmUriOf(vm);
+    const status = String(pick(vm, ["status", "state"]) || "").toLowerCase();
+    const cpu = vmNum(vm, ["cpuUsage", "cpuUsagePercent"]);
+    const mem = vmNum(vm, ["memUsage", "memUsagePercent", "memoryUsage"]);
+    const vcpu = vmVcpu(vm);
+    const memGB = vmMemGB(vm);
+    if (status && status !== "running") {
+      findings.push({ vm: name, type: "已停止", level: "中",
+        detail: `狀態 ${status}，磁碟仍佔 datastore`,
+        reclaim: "磁碟空間（確認無用後刪除）" });
+      continue;
+    }
+    if (cpu !== null && mem !== null && cpu < 5 && mem < 20) {
+      findings.push({ vm: name, type: "疑似閒置", level: "高",
+        detail: `CPU ${cpu}%、記憶體 ${mem}%（即時取樣）`,
+        reclaim: `${vcpu ?? "?"} vCPU / ${memGB ? memGB.toFixed(0) : "?"} GB 記憶體` });
+    } else if (vcpu !== null && vcpu >= 8 && cpu !== null && cpu < 10) {
+      findings.push({ vm: name, type: "CPU 超配", level: "中",
+        detail: `${vcpu} vCPU 但 CPU 用量 ${cpu}%（即時取樣）`,
+        reclaim: `可考慮減至 ${Math.max(2, Math.ceil(vcpu / 2))} vCPU` });
+    } else if (memGB !== null && memGB >= 32 && mem !== null && mem < 25) {
+      findings.push({ vm: name, type: "記憶體超配", level: "中",
+        detail: `${memGB.toFixed(0)} GB 但用量 ${mem}%（即時取樣）`,
+        reclaim: `可考慮減至 ${Math.max(4, Math.ceil(memGB / 2))} GB` });
+    }
+  }
+  return findings;
+}
+function snapshotGovernance() {
+  const rows = state.allSnapshots || [];
+  const now = Date.now();
+  let over30 = 0, over90 = 0, totalMB = 0;
+  const byVm = new Map();
+  for (const row of rows) {
+    const t = Date.parse(pick(row.snap, ["createTime", "createdTime"]) || "");
+    if (Number.isFinite(t)) {
+      const days = (now - t) / 86400000;
+      if (days > 30) over30++;
+      if (days > 90) over90++;
+    }
+    const size = Number(pick(row.snap, ["snapProvisionSize", "sizeMB"])) || 0;
+    totalMB += size;
+    byVm.set(row.vmName, (byVm.get(row.vmName) || 0) + size);
+  }
+  const top = [...byVm.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+  return { count: rows.length, over30, over90, totalMB, top,
+           loaded: state.allSnapLoaded };
+}
+function renderOptimize() {
+  const wrap = $("optimizeWrap");
+  if (!wrap) return;
+  const findings = analyzeVms();
+  const gov = snapshotGovernance();
+  const vms = rowsOf("vms");
+  const stopped = findings.filter((f) => f.type === "已停止").length;
+  const idle = findings.filter((f) => f.type === "疑似閒置").length;
+  const over = findings.filter((f) => f.type.includes("超配")).length;
+  const cards = [
+    ["VM 總數", vms.length], ["疑似閒置", idle], ["超配", over],
+    ["已停止", stopped],
+    ["快照總數", gov.loaded ? gov.count : "未載入"],
+    ["快照 >90 日", gov.loaded ? gov.over90 : "—"],
+  ].map(([label, n]) => `<div class="summary-card"><div class="summary-num">${esc(n)}</div><div class="summary-label">${esc(label)}</div></div>`).join("");
+  const rows = findings.slice(0, 500).map((f) =>
+    `<tr><td>${esc(f.vm)}</td><td>${esc(f.type)}</td><td>${esc(f.level)}</td><td>${esc(f.detail)}</td><td>${esc(f.reclaim)}</td></tr>`).join("");
+  const topRows = gov.top.map(([name, mb]) =>
+    `<tr><td>${esc(name)}</td><td>${(mb / 1024).toFixed(1)} GB</td></tr>`).join("");
+  wrap.innerHTML = `
+    <p class="hint">唯讀分析，唔會郁任何 VM。CPU/記憶體係即時取樣，唔代表長期用量——
+    閒置/超配只係「疑似」，落決定前請睇性能圖表確認一段時間。</p>
+    <div class="summary">${cards}</div>
+    <h3>閒置 / 超配 / 已停止 VM（${findings.length} 部）</h3>
+    ${findings.length ? `<table><thead><tr><th>VM</th><th>類型</th><th>優先</th><th>依據</th><th>可回收</th></tr></thead><tbody>${rows}</tbody></table>` : "<p class='hint'>冇發現。</p>"}
+    <h3>快照治理</h3>
+    ${gov.loaded ? `<p class="hint">共 ${gov.count} 個快照，總佔用約 ${(gov.totalMB / 1024).toFixed(1)} GB；
+      超過 30 日 ${gov.over30} 個、超過 90 日 ${gov.over90} 個。
+      清理請去「快照管理 → 全部 VM 快照」多選刪除。</p>
+      ${topRows ? `<table><thead><tr><th>VM（快照佔用最高）</th><th>佔用</th></tr></thead><tbody>${topRows}</tbody></table>` : ""}`
+      : `<p class="hint">未載入全部快照。<button type="button" id="optLoadSnapBtn" class="ghost">載入全部快照分析</button></p>`}
+    <p><button type="button" id="optExportBtn" class="ghost">匯出優化建議 CSV</button></p>`;
+  const loadBtn = $("optLoadSnapBtn");
+  if (loadBtn) loadBtn.addEventListener("click", async () => {
+    loadBtn.disabled = true;
+    await loadAllSnapshots();
+    if (state.tab === "optimize") renderOptimize();
+  });
+  $("optExportBtn").addEventListener("click", () => {
+    downloadCsv("系統優化建議.csv",
+      [["VM", "類型", "優先", "依據", "可回收"],
+       ...findings.map((f) => [f.vm, f.type, f.level, f.detail, f.reclaim])]);
+  });
+}
+function downloadCsv(filename, rows) {
+  const escCell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const text = "\ufeff" + rows.map((r) => r.map(escCell).join(",")).join("\r\n");
+  const url = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
+  const a = document.createElement("a");
+  a.href = url; a.download = filename; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+$("exportCsvBtn").addEventListener("click", () => {
+  const tab = state.tab;
+  if (tab === "snapshots" && state.snapMode === "all") {
+    downloadCsv("全部快照.csv", [["VM", "快照", "建立時間", "狀態", "類型", "佔用MB"],
+      ...visibleAllSnapshots().map((row) => [row.vmName,
+        pick(row.snap, ["name"]), pick(row.snap, ["createTime"]),
+        pick(row.snap, ["status"]), pick(row.snap, ["type"]),
+        pick(row.snap, ["snapProvisionSize"])])]);
+    return;
+  }
+  if (!COLUMNS[tab]) return;
+  const query = $("searchInput").value.trim().toLowerCase();
+  let rows = rowsOf(tab);
+  if (state.statusFilter) {
+    rows = rows.filter((r) => String(pick(r, ["status", "vmStatus", "state"]))
+      === state.statusFilter);
+  }
+  if (query) rows = rows.filter((r) => searchTextOf(r).includes(query));
+  const cols = COLUMNS[tab];
+  const strip = (html) => String(html).replace(/<[^>]+>/g, "").trim();
+  downloadCsv(`${tab}.csv`, [cols.map(([label]) => label),
+    ...rows.map((r) => cols.map(([, fn]) => strip(fn(r))))]);
+});
