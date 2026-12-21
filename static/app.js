@@ -314,6 +314,16 @@ const COLUMNS = {
   ],
 };
 
+const searchTextCache = new WeakMap();
+function searchTextOf(row) {
+  let text = searchTextCache.get(row);
+  if (text === undefined) {
+    text = JSON.stringify(row).toLowerCase();
+    searchTextCache.set(row, text);
+  }
+  return text;
+}
+
 function rowsOf(tab) {
   return asList(state.data[tab], tab);
 }
@@ -403,7 +413,7 @@ function renderTable() {
     rows = rows.filter((r) => String(pick(r, ["status", "vmStatus", "state"]))
       === state.statusFilter);
   }
-  if (query) rows = rows.filter((r) => JSON.stringify(r).toLowerCase().includes(query));
+  if (query) rows = rows.filter((r) => searchTextOf(r).includes(query));
   const cols = COLUMNS[tab];
   const sort = state.sortBy[tab];
   if (sort && cols[sort.col]) {
@@ -439,46 +449,71 @@ function renderAll() {
   renderTable();
 }
 
-async function fetchAllVms(siteId) {
+async function fetchPaged(siteId, makePath, key, label) {
+  // 先攞第一頁知 total，其餘頁平行攞（最多 6 條同時），
+  // 600-1000 部 VM 唔使逐頁等。total 唔可信就退回逐頁模式。
   const limit = 100;
-  let offset = 0;
-  let all = [];
-  let total = null;
-  for (let page = 0; page < 20; page++) {
-    // 官方文件 3.4.13：detail 預設 1 只回簡單資料，冇 vmConfig 嘅
-    // vCPU/記憶體數量，亦冇 cpuUsage/memUsage；detail=2 先齊。
-    // detail=2 帶嘅 vncAcessInfo/VNC 密碼後端會先剷走先俾瀏覽器。
-    // isTemplate=false：模板唔好混入 VM 清單同快照選擇。
-    const body = await vrmGet(`/service/sites/${encodeURIComponent(siteId)}/vms?limit=${limit}&offset=${offset}&detail=2&isTemplate=false`);
-    const batch = asList(body, "vms");
-    if (typeof body.total === "number") total = body.total;
-    // API 如果唔理 offset 會重複俾同一頁，見到重複 URI 就停，唔好無限累積
-    const seen = new Set(all.map((v) => pick(v, ["uri"])).filter(Boolean));
-    const fresh = batch.filter((v) => !seen.has(pick(v, ["uri"])));
-    if (batch.length && !fresh.length) break;
-    all = all.concat(fresh);
-    offset += batch.length;
-    if (!batch.length || batch.length < limit || (total !== null && all.length >= total)) break;
-    if (fresh.length < batch.length && total === null) break;
+  const first = await vrmGet(makePath(0, limit));
+  const firstBatch = asList(first, key);
+  const total = typeof first.total === "number" ? first.total : null;
+  if (total === null || total <= firstBatch.length
+      || firstBatch.length < limit) {
+    if (total === null && firstBatch.length === limit) {
+      // 冇 total：逐頁攞到唔滿一頁或者重複為止
+      const all = [...firstBatch];
+      const seen = new Set(all.map((v) => pick(v, ["uri", "urn"])).filter(Boolean));
+      for (let page = 1; page < 100; page++) {
+        const body = await vrmGet(makePath(page * limit, limit));
+        const batch = asList(body, key);
+        const fresh = batch.filter((v) => !seen.has(pick(v, ["uri", "urn"])));
+        fresh.forEach((v) => seen.add(pick(v, ["uri", "urn"])));
+        all.push(...fresh);
+        if (!batch.length || batch.length < limit || !fresh.length) break;
+      }
+      return all;
+    }
+    return firstBatch;
   }
-  return { total: total ?? all.length, vms: all };
+  const pages = Math.ceil(total / limit);
+  const results = new Array(pages);
+  results[0] = firstBatch;
+  let next = 1, done = firstBatch.length;
+  async function worker() {
+    while (next < pages) {
+      const page = next++;
+      const body = await vrmGet(makePath(page * limit, limit));
+      results[page] = asList(body, key);
+      done += results[page].length;
+      $("loadStatus").textContent = `載入${label}中… ${Math.min(done, total)}/${total}`;
+    }
+  }
+  await Promise.all(Array.from(
+    { length: Math.min(6, pages - 1) }, () => worker()));
+  const seen = new Set();
+  return results.flat().filter((v) => {
+    const id = pick(v, ["uri", "urn"]);
+    if (!id || seen.has(id)) return !id;
+    seen.add(id);
+    return true;
+  });
+}
+
+async function fetchAllVms(siteId) {
+  const site = encodeURIComponent(siteId);
+  const vms = await fetchPaged(siteId,
+    (offset, limit) => `/service/sites/${site}/vms?limit=${limit}&offset=${offset}&detail=2&isTemplate=false`,
+    "vms", "虛擬機");
+  return { total: vms.length, vms };
 }
 
 async function fetchAllVolumes(siteId) {
-  // 官方文件 4.6.3：GET /service/sites/{site}/volumes?limit&offset
-  // limit 最大 100；回傳 volumes[] 帶 volProvisionSize/userUsedSize (MB)
+  const site = encodeURIComponent(siteId);
+  const vols = await fetchPaged(siteId,
+    (offset, limit) => `/service/sites/${site}/volumes?limit=${limit}&offset=${offset}`,
+    "volumes", "磁碟");
   const map = {};
-  for (let page = 0; page < 100; page++) {
-    const offset = page * 100;
-    const body = await vrmGet(
-      `/service/sites/${encodeURIComponent(siteId)}/volumes?limit=100&offset=${offset}`);
-    const batch = asList(body, "volumes");
-    if (!batch.length) break;
-    let added = 0;
-    for (const vol of batch) {
-      if (vol && vol.urn && !map[vol.urn]) { map[vol.urn] = vol; added++; }
-    }
-    if (!added || batch.length < 100) break;
+  for (const vol of vols) {
+    if (vol && vol.urn && !map[vol.urn]) map[vol.urn] = vol;
   }
   return map;
 }

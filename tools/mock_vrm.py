@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Mock FusionCompute VRM API server — for testing fusioncompute-vrm-web.
 
-Stdlib only. Stateful in-memory: 1 site, 3 CNA hosts, 10 VMs,
+Stdlib only. Stateful in-memory: 1 site, 10 CNA hosts, 1000 VMs by default
+(--cna/--vms to change, e.g. --cna 3 --vms 10 for the small demo),
 snapshots you create/restore/delete really change, scheduled snapshots
 and retention pruning work end to end, performance history returns
 synthetic curves.
@@ -81,10 +82,31 @@ _next_snap = [100]
 _next_task = [2000]
 
 
+def vm_defs():
+    defs = list(VM_DEFS)
+    prefixes = ["web", "app", "db", "file", "mail", "proxy", "cache", "api"]
+    i = len(defs)
+    while len(defs) < ARGS.vms:
+        i += 1
+        name = f"{prefixes[i % len(prefixes)]}-{i:04d}"
+        status = "stopped" if i % 9 == 0 else "running"
+        host = f"CNA-{i % ARGS.cna + 1:02d}"
+        vcpu = [2, 4, 4, 8][i % 4]
+        mem = [4, 8, 16, 32][i % 4]
+        cpu = round((i * 37) % 85 + 3.5, 1) if status == "running" else 0
+        memu = round((i * 53) % 70 + 20.5, 1) if status == "running" else 0
+        ip = f"192.168.{10 + i // 250}.{i % 250 + 1}" if status == "running" else ""
+        disks = [(60, True, 20 + i % 30, 18 + i % 28)]
+        if i % 3 == 0:
+            disks.append((200, i % 2 == 0, 80 + i % 90, 70 + i % 80))
+        defs.append((name, status, host, vcpu, mem, cpu, memu, ip, disks))
+    return defs[:ARGS.vms]
+
+
 def build_state():
     vol_id = 0
     for i, (name, status, host, vcpu, mem, cpu, memu, ip, disks) in \
-            enumerate(VM_DEFS, 1):
+            enumerate(vm_defs(), 1):
         vm_id = f"i-{i:08d}"
         disk_objs = []
         for gb, thin, prov, user in disks:
@@ -158,17 +180,22 @@ def add_task(name, entity):
     return task["uri"]
 
 
-HOSTS = [
-    {"name": f"CNA-0{i}", "status": "normal", "ip": f"192.168.1.2{i}",
-     "cpuUsedCores": used, "cpuTotalCores": 32,
-     "memUsedSizeMB": mem_used * 1024, "memTotalSizeMB": 131072,
-     "cpuUsage": cpu, "memUsage": mem_pct, "cpuMuxRatio": mux,
-     "uri": f"/service/sites/{SITE}/hosts/{i}",
-     "urn": f"urn:sites:{SITE}:hosts:{i}"}
-    for i, (used, mem_used, cpu, mem_pct, mux) in enumerate(
-        [(18, 96, 44.0, 75.0, 1.8), (22, 112, 58.0, 87.5, 2.1),
-         (15, 80, 36.0, 62.5, 1.5)], 1)
-]
+def build_hosts():
+    return [
+        {"name": f"CNA-{i:02d}", "status": "normal",
+         "ip": f"192.168.1.{20 + i}",
+         "cpuUsedCores": 10 + (i * 3) % 18, "cpuTotalCores": 32,
+         "memUsedSizeMB": (64 + (i * 7) % 56) * 1024,
+         "memTotalSizeMB": 131072,
+         "cpuUsage": round(25 + (i * 11) % 55 + 0.5, 1),
+         "memUsage": round(45 + (i * 9) % 45 + 0.5, 1),
+         "cpuMuxRatio": round(1.2 + (i % 5) * 0.3, 1),
+         "uri": f"/service/sites/{SITE}/hosts/{i}",
+         "urn": f"urn:sites:{SITE}:hosts:{i}"}
+        for i in range(1, ARGS.cna + 1)]
+
+
+HOSTS = []
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -308,7 +335,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"total": len(HOSTS), "hosts": HOSTS})
         if path == f"/service/sites/{SITE}/clusters":
             return self.send_json(200, {"clusters": [{
-                "name": "Cluster-A", "description": "生產集群（3 部 CNA）",
+                "name": "Cluster-A", "description": f"生產集群（{ARGS.cna} 部 CNA）",
                 "uri": f"/service/sites/{SITE}/clusters/10",
                 "urn": f"urn:sites:{SITE}:clusters:10",
                 "cpuResource": {"totalSizeMHz": 288000},
@@ -391,11 +418,14 @@ def main():
                     help="token validity seconds (default 600)")
     ap.add_argument("--fail-batch-snapshot", action="store_true",
                     help="batchquerysnapshot returns 403 (test fallback)")
+    ap.add_argument("--cna", type=int, default=10, help="CNA hosts (default 10)")
+    ap.add_argument("--vms", type=int, default=1000, help="VMs (default 1000)")
     ARGS = ap.parse_args()
+    HOSTS.extend(build_hosts())
     build_state()
     server = ThreadingHTTPServer(("127.0.0.1", ARGS.port), Handler)
     print(f"Mock VRM: http://127.0.0.1:{ARGS.port}  "
-          f"(3 CNA, 10 VMs, site {SITE})")
+          f"({ARGS.cna} CNA, {ARGS.vms} VMs, site {SITE})")
     print(f"Login: any username / password {ARGS.password!r} / "
           f"interface user / API version 8.1")
     print("Ctrl+C to stop. State resets on restart.")

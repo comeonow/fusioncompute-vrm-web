@@ -2,7 +2,7 @@
 
 俾 [fusioncompute-vrm-web](https://github.com/comeonow/fusioncompute-vrm-web)
 做本地測試嘅假 VRM。只用 Python 標準庫，唔使裝任何嘢。
-狀態放記憶體：1 個站點、3 部 CNA、10 部 VM，快照建立／還原／刪除、
+狀態放記憶體：1 個站點、10 部 CNA、1000 部 VM（預設，`--cna`／`--vms` 可改，細 demo 用 `--cna 3 --vms 10`），快照建立／還原／刪除、
 定時快照同保留清理都真係會改狀態，性能圖表回合成曲線。
 
 ## 用法
