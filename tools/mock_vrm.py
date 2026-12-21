@@ -83,6 +83,38 @@ _next_snap = [100]
 _next_task = [2000]
 
 
+def profile_curve(idx, metric):
+    """每部 VM 一日曲線參數（idx = VM 編號）：閒置/低用量/正常/繁忙。
+    即時 cpuUsage/memUsage 同性能歷史共用，令「系統優化建議」嘅
+    初步篩選同全日最高確認喺 mock 度真係試得到。"""
+    rng = random.Random(idx * 7919 + sum(ord(c) for c in metric))
+    profile = idx % 10
+    if profile == 0:        # 閒置：全日最高都好低
+        peak = rng.uniform(4, 14) if metric == "cpu_usage" \
+            else rng.uniform(12, 30)
+        floor = peak * rng.uniform(0.3, 0.6)
+    elif profile in (1, 2):  # 低用量
+        peak = rng.uniform(18, 35) if metric == "cpu_usage" \
+            else rng.uniform(35, 55)
+        floor = peak * rng.uniform(0.25, 0.5)
+    elif profile == 9:       # 繁忙
+        peak = rng.uniform(82, 98)
+        floor = rng.uniform(35, 55)
+    else:                    # 正常
+        peak = rng.uniform(45, 78) if metric == "cpu_usage" \
+            else rng.uniform(55, 85)
+        floor = peak * rng.uniform(0.2, 0.45)
+    return peak, floor, rng.uniform(9, 16), rng.uniform(2.5, 5)
+
+
+def curve_value(idx, metric, t):
+    peak, floor, peak_hour, width = profile_curve(idx, metric)
+    lt = time.localtime(t)
+    hour = lt.tm_hour + lt.tm_min / 60
+    shape = math.exp(-((hour - peak_hour) ** 2) / (2 * width ** 2))
+    return floor + (peak - floor) * shape
+
+
 def vm_defs():
     defs = list(VM_DEFS)
     prefixes = ["web", "app", "db", "file", "mail", "proxy", "cache", "api"]
@@ -124,6 +156,10 @@ def build_state():
                 "volProvisionSize": prov * 1024, "userUsedSize": user * 1024,
                 "bindToVm": 3,
             })
+        if i > len(VM_DEFS) and status == "running":
+            # 即時用量跟返自己條一日曲線而家呢一刻嘅值
+            cpu = round(curve_value(i, "cpu_usage", time.time()), 1)
+            memu = round(curve_value(i, "mem_usage", time.time()), 1)
         VMS.append({
             "name": name, "status": status, "cpuUsage": cpu, "memUsage": memu,
             "hostName": host, "clusterName": "Cluster-A",
@@ -298,39 +334,16 @@ class Handler(BaseHTTPRequestHandler):
             start = int(req.get("startTime") or time.time() - 3600)
             end = int(req.get("endTime") or time.time())
             interval = max(60, int(req.get("interval") or 300))
-            try:
-                idx = int(str(urn).rstrip("/").split(":")[-1])
-            except ValueError:
-                idx = sum(ord(c) for c in str(urn))
-            rng = random.Random(idx * 7919 + sum(ord(c) for c in metric))
+            m_idx = re.search(r"(\d+)$", str(urn).rstrip("/"))
+            idx = int(m_idx.group(1)) if m_idx else \
+                sum(ord(c) for c in str(urn))
+            rng = random.Random(idx * 104729
+                                + sum(ord(c) for c in metric))
             if metric in ("cpu_usage", "mem_usage"):
-                profile = idx % 10
-                if profile == 0:        # 閒置：全日最高都好低
-                    peak = rng.uniform(4, 14) if metric == "cpu_usage" \
-                        else rng.uniform(18, 38)
-                    floor = peak * rng.uniform(0.3, 0.6)
-                elif profile in (1, 2):  # 低用量
-                    peak = rng.uniform(18, 35) if metric == "cpu_usage" \
-                        else rng.uniform(35, 55)
-                    floor = peak * rng.uniform(0.25, 0.5)
-                elif profile == 9:       # 繁忙
-                    peak = rng.uniform(82, 98)
-                    floor = rng.uniform(35, 55)
-                else:                    # 正常
-                    peak = rng.uniform(45, 78) if metric == "cpu_usage" \
-                        else rng.uniform(55, 85)
-                    floor = peak * rng.uniform(0.2, 0.45)
-                peak_hour = rng.uniform(9, 16)
-                width = rng.uniform(2.5, 5)
                 points = []
                 t = start
                 while t <= end:
-                    hour = time.localtime(t).tm_hour \
-                        + time.localtime(t).tm_min / 60
-                    shape = math.exp(-((hour - peak_hour) ** 2)
-                                     / (2 * width ** 2))
-                    v = floor + (peak - floor) * shape \
-                        + rng.uniform(-3, 3)
+                    v = curve_value(idx, metric, t) + rng.uniform(-3, 3)
                     points.append({"time": t,
                                    "value": round(min(100, max(0, v)), 2)})
                     t += interval

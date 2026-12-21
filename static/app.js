@@ -2376,7 +2376,7 @@ function analyzeVms() {
         reclaim: "磁碟空間（確認無用後刪除）" });
       continue;
     }
-    if (cpu !== null && mem !== null && cpu < 5 && mem < 20) {
+    if (cpu !== null && mem !== null && cpu < 5 && mem < 30) {
       findings.push({ vmObj: vm, vm: name, type: "疑似閒置", level: "高",
         detail: `CPU ${cpu}%、記憶體 ${mem}%（即時取樣）`,
         reclaim: `${vcpu ?? "?"} vCPU / ${memGB ? memGB.toFixed(0) : "?"} GB 記憶體` });
