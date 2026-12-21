@@ -31,6 +31,7 @@ import datetime as dt
 import hashlib
 import json
 import math
+import random
 import re
 import secrets
 import sys
@@ -287,26 +288,69 @@ class Handler(BaseHTTPRequestHandler):
                              "urn": snap["urn"]})
 
     def perf(self):
+        # 每部 VM 有自己嘅一日曲線：用 VM 編號做種子定 profile
+        # （閒置/低用量/正常/繁忙），加辦公時間高峰形狀，部部唔同。
         body = self.body_json()
         items = []
-        base = {"cpu_usage": (35, 25), "mem_usage": (65, 15),
-                "nic_byte_in": (5000, 4000), "nic_byte_out": (3000, 2500),
-                "disk_io_in": (800, 600), "disk_io_out": (500, 400)}
         for req in body if isinstance(body, list) else []:
             metric = req.get("metricId", "")
+            urn = req.get("urn", "")
             start = int(req.get("startTime") or time.time() - 3600)
             end = int(req.get("endTime") or time.time())
             interval = max(60, int(req.get("interval") or 300))
-            mid, amp = base.get(metric, (10, 5))
-            seed = sum(ord(c) for c in (req.get("urn", "") + metric))
-            points = []
-            t = start
-            while t <= end:
-                v = mid + amp * math.sin((t / 900) + seed)
-                points.append({"time": t, "value": round(max(0, v), 2)})
-                t += interval
-            unit = "%" if metric.endswith("_usage") else "KB/s"
-            items.append({"urn": req.get("urn"), "metricId": metric,
+            try:
+                idx = int(str(urn).rstrip("/").split(":")[-1])
+            except ValueError:
+                idx = sum(ord(c) for c in str(urn))
+            rng = random.Random(idx * 7919 + sum(ord(c) for c in metric))
+            if metric in ("cpu_usage", "mem_usage"):
+                profile = idx % 10
+                if profile == 0:        # 閒置：全日最高都好低
+                    peak = rng.uniform(4, 14) if metric == "cpu_usage" \
+                        else rng.uniform(18, 38)
+                    floor = peak * rng.uniform(0.3, 0.6)
+                elif profile in (1, 2):  # 低用量
+                    peak = rng.uniform(18, 35) if metric == "cpu_usage" \
+                        else rng.uniform(35, 55)
+                    floor = peak * rng.uniform(0.25, 0.5)
+                elif profile == 9:       # 繁忙
+                    peak = rng.uniform(82, 98)
+                    floor = rng.uniform(35, 55)
+                else:                    # 正常
+                    peak = rng.uniform(45, 78) if metric == "cpu_usage" \
+                        else rng.uniform(55, 85)
+                    floor = peak * rng.uniform(0.2, 0.45)
+                peak_hour = rng.uniform(9, 16)
+                width = rng.uniform(2.5, 5)
+                points = []
+                t = start
+                while t <= end:
+                    hour = time.localtime(t).tm_hour \
+                        + time.localtime(t).tm_min / 60
+                    shape = math.exp(-((hour - peak_hour) ** 2)
+                                     / (2 * width ** 2))
+                    v = floor + (peak - floor) * shape \
+                        + rng.uniform(-3, 3)
+                    points.append({"time": t,
+                                   "value": round(min(100, max(0, v)), 2)})
+                    t += interval
+                unit = "%"
+            else:
+                base = {"nic_byte_in": (5000, 4000),
+                        "nic_byte_out": (3000, 2500),
+                        "disk_io_in": (800, 600),
+                        "disk_io_out": (500, 400)}
+                mid, amp = base.get(metric, (10, 5))
+                mid *= rng.uniform(0.3, 2.5)
+                points = []
+                t = start
+                while t <= end:
+                    v = mid + amp * math.sin((t / 900) + idx)
+                    points.append({"time": t,
+                                   "value": round(max(0, v), 2)})
+                    t += interval
+                unit = "KB/s"
+            items.append({"urn": urn, "metricId": metric,
                           "unit": unit, "metricValue": points})
         self.send_json(200, {"items": items})
 
