@@ -11,7 +11,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <header class="topbar">
   <div>
     <h1>FusionCompute VRM 控制台</h1>
-    <p class="subtitle">FusionCompute 8.9 · VRM API（7443）· 1.30 磁碟實際佔用 + 篩選排序</p>
+    <p class="subtitle">FusionCompute 8.9 · VRM API（7443）· 1.35 性能頁修復</p>
   </div>
   <div id="sessionBox" class="session-box" hidden>
     <span id="sessionInfo"></span>

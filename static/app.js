@@ -76,6 +76,9 @@ function resetRuntimeState() {
   const ps = $("perfStatus");
   if (ps) ps.textContent = "";
   for (const k of Object.keys(chartZoom)) delete chartZoom[k];
+  const cm = $("chartModal");
+  if (cm) cm.hidden = true;
+  fullChartKey = null;
   if (typeof drawAllCharts === "function") drawAllCharts();
   state.perfSource = "";
   state.perfAttempts = [];
@@ -564,7 +567,11 @@ async function loadSiteResources() {
     state.volumes = map;
     state.volumesError = "";
     if (state.loadMainDone) {
-      $("loadStatus").textContent = `最後更新 ${new Date().toLocaleTimeString("zh-HK")}`;
+      // 唔好蓋住登入提示（憑證儲存警告等）；只更新載入/更新類狀態
+      const cur = $("loadStatus").textContent;
+      if (cur.startsWith("載入") || cur.startsWith("最後更新")) {
+        $("loadStatus").textContent = `最後更新 ${new Date().toLocaleTimeString("zh-HK")}`;
+      }
     }
     if (state.tab === "vms") renderTable();
   }).catch((e) => {
@@ -638,6 +645,9 @@ function showDashboard(sessionLabel) {
 }
 
 function showLogin() {
+  const cm = $("chartModal");
+  if (cm) cm.hidden = true;
+  fullChartKey = null;
   state.loadSeq++;
   state.flowSeq++;
   state.sessionSeq++;
@@ -2393,9 +2403,7 @@ document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape" && !$("chartModal").hidden) closeChartFull();
 });
 window.addEventListener("resize", () => {
-  if (fullChartKey && !$("chartModal").hidden) {
-    drawChart(fullChartKey, "chart-full", "stat-full");
-  }
+  if (state.tab === "performance") drawAllCharts();
 });
 
 // 圖表放大縮細：細圖撳一下開全屏；全屏入面撳放大、Shift+撳縮細、
@@ -2473,6 +2481,45 @@ function bindChart(canvas, key, isFull) {
 for (const key of ["cpu", "mem", "net", "disk"]) {
   bindChart($(`chart-${key}`), key, false);
 }
+$("perfType").addEventListener("change", () => {
+  state.perfEntityUri = "";
+  populatePerfEntities();
+  loadPerformance();
+});
+$("perfEntity").addEventListener("change", () => {
+  state.perfEntityUri = $("perfEntity").value;
+  loadPerformance();
+});
+$("perfRange").addEventListener("change", loadPerformance);
+$("perfInterval").addEventListener("change", startPerfTimer);
+$("perfRefreshBtn").addEventListener("click", loadPerformance);
+
+// 已有 session（重新整理頁面）就直接入主畫面；用戶已撳 demo/登入就唔好蓋過
+let userStartedFlow = false;
+$("demoBtn").addEventListener("click", () => { userStartedFlow = true; });
+$("loginForm").addEventListener("submit", () => { userStartedFlow = true; });
+(async () => {
+  try {
+    const session = await apiJson("/api/session");
+    if (session.authenticated && !userStartedFlow) {
+      showDashboard(`${session.username} @ ${session.baseUrl}`
+        + `（接口版本 ${session.apiVersion}）`);
+      $("loadStatus").textContent = "載入資源中…";
+      renderAll();
+      loadSitesAndResources().catch((e) => {
+        if (!userStartedFlow) {
+          $("loadStatus").textContent = `載入失敗：${e.message}`;
+        }
+      });
+      startKeepalive();
+    }
+  } catch (e) {
+    const errBox = $("loginError");
+    errBox.textContent = `恢復登入失敗：${e.message}。請重新登入。`;
+    errBox.hidden = false;
+  }
+})();
+
 // ---------- 系統優化建議（唯讀分析，唔郁任何 VM）----------
 function vmNum(vm, keys) {
   const raw = pick(vm, keys);

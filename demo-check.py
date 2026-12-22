@@ -75,8 +75,8 @@ def main():
         results.append(check("後端啟動 + health", bool(health and health.get("ok")),
                              f"port {PORT} 可能被佔用，關咗舊視窗再試"))
         results.append(check(
-            "版本係 1.30（唔係舊版 server 喺度回應）",
-            bool(health and health.get("version") == "1.30"),
+            "版本係 1.35（唔係舊版 server 喺度回應）",
+            bool(health and health.get("version") == "1.35"),
             f"port {PORT} 有舊版行緊，關咗舊視窗再試"))
         if health:
             print(f"      版本 {health.get('version')}")
@@ -85,10 +85,26 @@ def main():
             results.append(check("登入頁 + 示範按鈕",
                                  "睇示範數據" in html and "快照管理" in html
                                  and "性能圖表" in html))
+            results.append(check("副標題版本 1.35", "1.35" in html,
+                                 "開緊舊版，關咗舊視窗再試"))
             for asset in ("/static/app.js", "/static/style.css"):
                 with urllib.request.urlopen(
                         f"http://127.0.0.1:{PORT}{asset}", timeout=5) as r:
+                    body = r.read().decode("utf-8", "replace")
                     results.append(check(f"靜態檔案 {asset}", r.status == 200))
+                    if asset.endswith("app.js"):
+                        # 1.31 曾誤刪呢段，demo-check 要捉得返
+                        for marker in ('$("perfType").addEventListener',
+                                       '$("perfEntity").addEventListener',
+                                       '$("perfRange").addEventListener',
+                                       '$("perfInterval").addEventListener',
+                                       '$("perfRefreshBtn").addEventListener',
+                                       "function startPerfTimer",
+                                       "function stopPerfTimer",
+                                       '"/api/session"'):
+                            results.append(check(f"app.js 有 {marker}",
+                                                 marker in body,
+                                                 "app.js 唔完整，重新解壓"))
     finally:
         proc.terminate()
         try:
