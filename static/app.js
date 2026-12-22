@@ -507,7 +507,8 @@ async function fetchPaged(siteId, makePath, key, label, seq) {
       const body = await vrmGet(makePath(page * limit, limit));
       results[page] = asList(body, key);
       done += results[page].length;
-      if (seq === undefined || seq === state.loadSeq) {
+      if ((seq === undefined || seq === state.loadSeq)
+          && !(label === "磁碟" && state.loadMainDone)) {
         $("loadStatus").textContent = `載入${label}中… ${Math.min(done, total)}/${total}`;
       }
     }
@@ -546,6 +547,7 @@ async function fetchAllVolumes(siteId, seq) {
 async function loadSiteResources() {
   if (!state.siteId) return;
   const seq = ++state.loadSeq;
+  state.loadMainDone = false;
   const siteIdAtStart = state.siteId;
   $("loadStatus").textContent = "載入中…";
   const site = encodeURIComponent(state.siteId);
@@ -561,6 +563,9 @@ async function loadSiteResources() {
     if (seq !== state.loadSeq) return;
     state.volumes = map;
     state.volumesError = "";
+    if (state.loadMainDone) {
+      $("loadStatus").textContent = `最後更新 ${new Date().toLocaleTimeString("zh-HK")}`;
+    }
     if (state.tab === "vms") renderTable();
   }).catch((e) => {
     if (seq !== state.loadSeq) return;
@@ -586,6 +591,7 @@ async function loadSiteResources() {
     }
   }));
   if (seq !== state.loadSeq || siteIdAtStart !== state.siteId) return;
+  state.loadMainDone = true;
   $("loadStatus").textContent = `最後更新 ${new Date().toLocaleTimeString("zh-HK")}`;
   state.snapshotsLoadedFor = "";
   state.data.snapshots = null;
