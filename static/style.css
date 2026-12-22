@@ -129,3 +129,5 @@ td input[type="checkbox"], th input[type="checkbox"] {
   font-size:18px;font-weight:600}
 .chart-modal-head .hint{flex:1;font-weight:400}
 .chart-full{flex:1;width:100%;min-height:0;cursor:zoom-in}
+
+.chart-head .hint{font-size:12px;font-weight:400}

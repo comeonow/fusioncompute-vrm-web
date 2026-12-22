@@ -70,6 +70,13 @@ function resetRuntimeState() {
   $("opLog").innerHTML = "<li>暫時冇操作</li>";
   state.perfEntityUri = "";
   state.perfSeries = {};
+  // 清走上一手嘅性能下拉同圖表，唔好新登入仲顯示舊對象/舊曲線
+  const pe = $("perfEntity");
+  if (pe) pe.innerHTML = "";
+  const ps = $("perfStatus");
+  if (ps) ps.textContent = "";
+  for (const k of Object.keys(chartZoom)) delete chartZoom[k];
+  if (typeof drawAllCharts === "function") drawAllCharts();
   state.perfSource = "";
   state.perfAttempts = [];
   state.perfEndpointCache = {};
@@ -2269,7 +2276,7 @@ function drawChart(chartKey, canvasId, statId) {
       && (chartKey === "net" || chartKey === "disk") ? "本地採樣冇呢個指標" : "";
     return;
   }
-  const padL = 46, padR = 10, padT = 10, padB = 22;
+  const padL = (chartKey === "cpu" || chartKey === "mem") ? 52 : 72, padR = 10, padT = 10, padB = 22;
   const iw = w - padL - padR, ih = h - padT - padB;
   const fullMin = Math.min(...seriesList.flatMap((s) => s.points.map((p) => p.t)));
   const fullMax = Math.max(...seriesList.flatMap((s) => s.points.map((p) => p.t)));

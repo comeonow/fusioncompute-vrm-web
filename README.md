@@ -528,3 +528,8 @@ TLS 驗證預設開、`VRM_CA_FILE` 指定 CA、回應大小上限照舊。
 
 修復 1.31 誤刪 startPerfTimer/stopPerfTimer 導致登入時
 「Can't find variable: stopPerfTimer」。
+
+## 1.33 性能頁修復
+
+登入/示範切換時清走舊性能對象同曲線，唔再出現類型同對象唔夾、
+舊圖殘留；網絡/磁碟圖 Y 軸標籤唔再俾切走。
