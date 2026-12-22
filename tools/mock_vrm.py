@@ -108,11 +108,19 @@ def profile_curve(idx, metric):
 
 
 def curve_value(idx, metric, t):
+    # 一日形狀 × 日與日之間變化：週末低啲、每日峰值有出入、
+    # 偶爾有特別忙嘅日子，查一個月都部部唔同、唔會日日一樣。
     peak, floor, peak_hour, width = profile_curve(idx, metric)
     lt = time.localtime(t)
     hour = lt.tm_hour + lt.tm_min / 60
     shape = math.exp(-((hour - peak_hour) ** 2) / (2 * width ** 2))
-    return floor + (peak - floor) * shape
+    day_rng = random.Random(idx * 31 + lt.tm_yday * 7 + lt.tm_year)
+    day_factor = day_rng.uniform(0.75, 1.15)
+    if lt.tm_wday >= 5:            # 週末
+        day_factor *= day_rng.uniform(0.35, 0.6)
+    if day_rng.random() < 0.04:    # 特別忙嘅日子（月結、跑批…）
+        day_factor *= day_rng.uniform(1.3, 1.7)
+    return floor + (peak * day_factor - floor) * shape
 
 
 def vm_defs():
@@ -334,6 +342,9 @@ class Handler(BaseHTTPRequestHandler):
             start = int(req.get("startTime") or time.time() - 3600)
             end = int(req.get("endTime") or time.time())
             interval = max(60, int(req.get("interval") or 300))
+            # 查一個月都得：點數太多就自動拉疏粒度，最多約 2000 點
+            while (end - start) // interval > 2000:
+                interval *= 2
             m_idx = re.search(r"(\d+)$", str(urn).rstrip("/"))
             idx = int(m_idx.group(1)) if m_idx else \
                 sum(ord(c) for c in str(urn))
