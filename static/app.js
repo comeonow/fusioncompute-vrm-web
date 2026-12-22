@@ -36,6 +36,8 @@ const state = {
   demoSnapshots: {},     // 示範模式每部 VM 各自嘅快照樹
   snapOpBusy: false,
   loadSeq: 0,
+  flowSeq: 0, // 載入代數，舊載入唔好覆蓋新畫面
+  sessionSeq: 0, // 登入/登出/示範切換代數
   snapMode: "single",        // single | all | sched
   schedules: [],
   volumes: {},           // volumeUrn -> volume（實際佔用 volProvisionSize）
@@ -53,6 +55,9 @@ const state = {
 };
 
 function resetRuntimeState() {
+  state.loadSeq++; // 作廢進行中嘅資源載入（漸進載入期間撳到登出/示範）
+  state.flowSeq++;
+  state.sessionSeq++;
   stopPerfTimer();
   state.data = { sites: null, vms: null, hosts: null, clusters: null,
     datastores: null, tasks: null, snapshots: null, performance: null };
@@ -460,7 +465,7 @@ function renderAll() {
   renderTable();
 }
 
-async function fetchPaged(siteId, makePath, key, label) {
+async function fetchPaged(siteId, makePath, key, label, seq) {
   // 先攞第一頁知 total，其餘頁平行攞（最多 6 條同時），
   // 600-1000 部 VM 唔使逐頁等。total 唔可信就退回逐頁模式。
   const limit = 100;
@@ -495,7 +500,9 @@ async function fetchPaged(siteId, makePath, key, label) {
       const body = await vrmGet(makePath(page * limit, limit));
       results[page] = asList(body, key);
       done += results[page].length;
-      $("loadStatus").textContent = `載入${label}中… ${Math.min(done, total)}/${total}`;
+      if (seq === undefined || seq === state.loadSeq) {
+        $("loadStatus").textContent = `載入${label}中… ${Math.min(done, total)}/${total}`;
+      }
     }
   }
   await Promise.all(Array.from(
@@ -509,19 +516,19 @@ async function fetchPaged(siteId, makePath, key, label) {
   });
 }
 
-async function fetchAllVms(siteId) {
+async function fetchAllVms(siteId, seq) {
   const site = encodeURIComponent(siteId);
   const vms = await fetchPaged(siteId,
     (offset, limit) => `/service/sites/${site}/vms?limit=${limit}&offset=${offset}&detail=2&isTemplate=false`,
-    "vms", "虛擬機");
+    "vms", "虛擬機", seq);
   return { total: vms.length, vms };
 }
 
-async function fetchAllVolumes(siteId) {
+async function fetchAllVolumes(siteId, seq) {
   const site = encodeURIComponent(siteId);
   const vols = await fetchPaged(siteId,
     (offset, limit) => `/service/sites/${site}/volumes?limit=${limit}&offset=${offset}`,
-    "volumes", "磁碟");
+    "volumes", "磁碟", seq);
   const map = {};
   for (const vol of vols) {
     if (vol && vol.urn && !map[vol.urn]) map[vol.urn] = vol;
@@ -536,14 +543,14 @@ async function loadSiteResources() {
   $("loadStatus").textContent = "載入中…";
   const site = encodeURIComponent(state.siteId);
   const jobs = {
-    vms: () => fetchAllVms(state.siteId),
+    vms: () => fetchAllVms(state.siteId, seq),
     hosts: () => vrmGet(`/service/sites/${site}/hosts`),
     clusters: () => vrmGet(`/service/sites/${site}/clusters`),
     datastores: () => vrmGet(`/service/sites/${site}/datastores`),
     tasks: () => vrmGet(`/service/sites/${site}/tasks?limit=50&offset=0`),
   };
   // volumes 失敗唔好拖冧成頁：磁碟實際佔用顯示 - 就算
-  fetchAllVolumes(state.siteId).then((map) => {
+  fetchAllVolumes(state.siteId, seq).then((map) => {
     if (seq !== state.loadSeq) return;
     state.volumes = map;
     state.volumesError = "";
@@ -590,7 +597,9 @@ async function loadSiteResources() {
 }
 
 async function loadSitesAndResources() {
+  const flow = ++state.flowSeq;
   const body = await vrmGet("/service/sites");
+  if (flow !== state.flowSeq || state.demo) return; // 已登出/轉示範/重新載入，舊結果作廢
   state.data.sites = body;
   state.sites = asList(body, "sites");
   if (!state.sites.length) throw new Error("登入成功，但查唔到任何站點（sites）。請檢查接口用戶權限。");
@@ -616,6 +625,9 @@ function showDashboard(sessionLabel) {
 }
 
 function showLogin() {
+  state.loadSeq++;
+  state.flowSeq++;
+  state.sessionSeq++;
   stopKeepalive();
   $("loginCard").hidden = false;
   $("dashboard").hidden = true;
@@ -679,22 +691,29 @@ $("loginForm").addEventListener("submit", async (ev) => {
       + `${Math.round((session.tokenTtlSeconds || 600) / 60)} 分鐘）`);
     $("loadStatus").textContent = "載入資源中…";
     renderAll();
-    loadSitesAndResources().catch((e) => {
-      $("loadStatus").textContent = `載入失敗：${e.message}`;
+    // 登入提示等載入完先出，唔好俾載入進度/「最後更新」蓋住
+    let notice = "";
+    if (session.credentialsSaved === "kept-existing") {
+      notice = "注意：已儲存嘅無人值守憑證屬於另一個 VRM／用戶，今次冇覆蓋佢。";
+    } else if (session.credentialsSaved === "failed") {
+      notice = "注意：憑證儲存失敗，無人值守模式未啟用。";
+    } else if (session.credentialsSaved) {
+      notice = `無人值守憑證已加密儲存（${session.credentialsSaved === "dpapi" ? "Windows DPAPI" : "金鑰檔加密"}），定時快照到鐘會自動登入執行。`;
+    }
+    if (session.passwordWarning) notice = `注意：${session.passwordWarning}`;
+    const sessionAtLogin = state.sessionSeq;
+    loadSitesAndResources().then(() => {
+      if (notice && state.sessionSeq === sessionAtLogin && !state.demo
+          && !$("dashboard").hidden) {
+        $("loadStatus").textContent = notice;
+      }
+    }).catch((e) => {
+      if (state.sessionSeq === sessionAtLogin && !state.demo
+          && !$("dashboard").hidden) {
+        $("loadStatus").textContent = `載入失敗：${e.message}`;
+      }
     });
     startKeepalive();
-    if (session.credentialsSaved === "kept-existing") {
-      $("loadStatus").textContent =
-        "注意：已儲存嘅無人值守憑證屬於另一個 VRM／用戶，今次冇覆蓋佢。";
-    } else if (session.credentialsSaved === "failed") {
-      $("loadStatus").textContent = "注意：憑證儲存失敗，無人值守模式未啟用。";
-    } else if (session.credentialsSaved) {
-      $("loadStatus").textContent =
-        `無人值守憑證已加密儲存（${session.credentialsSaved === "dpapi" ? "Windows DPAPI" : "金鑰檔加密"}），定時快照到鐘會自動登入執行。`;
-    }
-    if (session.passwordWarning) {
-      $("loadStatus").textContent = `注意：${session.passwordWarning}`;
-    }
   } catch (e) {
     errBox.textContent = e.message;
     errBox.hidden = false;
