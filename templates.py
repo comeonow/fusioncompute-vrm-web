@@ -133,7 +133,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <span id="snapAllStatus" class="hint" role="status"></span>
           </div>
           <div id="snapAllTableWrap" class="table-wrap"></div>
-          <details>
+          <div id="chartModal" hidden>
+          <div class="chart-modal-head">
+            <span id="chartModalTitle"></span>
+            <span id="stat-full" class="hint"></span>
+            <button id="chartModalClose" type="button" class="ghost">關閉 ✕</button>
+          </div>
+          <canvas id="chart-full" class="chart-full"></canvas>
+          <p class="hint">撳一下放大／Shift+撳縮細／拖曳框選／滾輪縮放／雙擊還原／Esc 關閉</p>
+        </div>
+        <details>
             <summary class="hint">載入方式紀錄（邊個接口成功）</summary>
             <ul id="snapAllAttempts" class="op-log"></ul>
           </details>

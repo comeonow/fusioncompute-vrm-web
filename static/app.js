@@ -2240,9 +2240,10 @@ function formatVal(v, unit) {
 
 const chartZoom = {};   // chartKey -> {t0, t1} 放大範圍
 const chartGeom = {};   // chartKey -> {tMin, tMax, padL, iw, w}
-function drawChart(chartKey) {
-  const canvas = $(`chart-${chartKey}`);
-  const statEl = $(`stat-${chartKey}`);
+let fullChartKey = null;
+function drawChart(chartKey, canvasId, statId) {
+  const canvas = $(canvasId || `chart-${chartKey}`);
+  const statEl = $(statId || `stat-${chartKey}`);
   if (!canvas) return;
   const seriesList = state.perfSeries[chartKey] || [];
   const dpr = window.devicePixelRatio || 1;
@@ -2274,7 +2275,7 @@ function drawChart(chartKey) {
   const fullMax = Math.max(...seriesList.flatMap((s) => s.points.map((p) => p.t)));
   const tMin = zoom ? zoom.t0 : fullMin;
   const tMax = zoom ? zoom.t1 : fullMax;
-  chartGeom[chartKey] = { fullMin, fullMax, padL, iw, w };
+  chartGeom[canvas.id] = { fullMin, fullMax, padL, iw, w };
   const isPercent = chartKey === "cpu" || chartKey === "mem";
   const vMax = isPercent ? 100
     : Math.max(...all.map((p) => p.v)) * 1.15 || 1;
@@ -2342,17 +2343,53 @@ function drawChart(chartKey) {
 
 function drawAllCharts() {
   for (const key of ["cpu", "mem", "net", "disk"]) drawChart(key);
+  if (fullChartKey && !$("chartModal").hidden) {
+    drawChart(fullChartKey, "chart-full", "stat-full");
+  }
 }
+const CHART_TITLES = { cpu: "CPU 使用率", mem: "記憶體使用率",
+                       net: "網絡流量（入／出）", disk: "磁碟 I/O（讀／寫）" };
+function openChartFull(key) {
+  fullChartKey = key;
+  $("chartModalTitle").textContent = CHART_TITLES[key] || key;
+  $("chartModal").hidden = false;
+  const full = $("chart-full");
+  const fresh = full.cloneNode(false);
+  full.replaceWith(fresh);
+  bindChart(fresh, key, true);
+  drawChart(key, "chart-full", "stat-full");
+}
+function closeChartFull() {
+  $("chartModal").hidden = true;
+  if (fullChartKey) drawChart(fullChartKey);
+  fullChartKey = null;
+}
+$("chartModalClose").addEventListener("click", closeChartFull);
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape" && !$("chartModal").hidden) closeChartFull();
+});
+window.addEventListener("resize", () => {
+  if (fullChartKey && !$("chartModal").hidden) {
+    drawChart(fullChartKey, "chart-full", "stat-full");
+  }
+});
 
-// 圖表放大縮細：撳一下放大、Shift+撳縮細、拖曳框選放大、
-// 滾輪縮放、雙擊還原全圖
-for (const key of ["cpu", "mem", "net", "disk"]) {
-  const canvas = $(`chart-${key}`);
-  if (!canvas) continue;
+// 圖表放大縮細：細圖撳一下開全屏；全屏入面撳放大、Shift+撳縮細、
+// 拖曳框選、滾輪縮放、雙擊還原
+function bindChart(canvas, key, isFull) {
+  if (!canvas) return;
   canvas.style.cursor = "zoom-in";
-  canvas.title = "撳一下放大／Shift+撳縮細／拖曳框選／滾輪縮放／雙擊還原";
+  canvas.title = isFull
+    ? "撳一下放大／Shift+撳縮細／拖曳框選／滾輪縮放／雙擊還原"
+    : "撳一下全屏顯示";
+  const redraw = () => {
+    drawChart(key);
+    if (fullChartKey === key && !$("chartModal").hidden) {
+      drawChart(key, "chart-full", "stat-full");
+    }
+  };
   const timeAt = (clientX) => {
-    const g = chartGeom[key];
+    const g = chartGeom[canvas.id];
     if (!g) return null;
     const rect = canvas.getBoundingClientRect();
     const frac = (clientX - rect.left - g.padL) / g.iw;
@@ -2362,13 +2399,13 @@ for (const key of ["cpu", "mem", "net", "disk"]) {
     return t0 + Math.max(0, Math.min(1, frac)) * (t1 - t0);
   };
   const setZoom = (t0, t1) => {
-    const g = chartGeom[key];
+    const g = chartGeom[canvas.id];
     if (!g || !(t1 > t0)) return;
     t0 = Math.max(g.fullMin, t0);
     t1 = Math.min(g.fullMax, t1);
     if (t1 - t0 >= (g.fullMax - g.fullMin) * 0.98) delete chartZoom[key];
     else chartZoom[key] = { t0, t1 };
-    drawChart(key);
+    redraw();
   };
   let dragStart = null;
   canvas.addEventListener("mousedown", (ev) => { dragStart = ev.clientX; });
@@ -2376,7 +2413,7 @@ for (const key of ["cpu", "mem", "net", "disk"]) {
     if (dragStart === null) return;
     const startX = dragStart;
     dragStart = null;
-    const g = chartGeom[key];
+    const g = chartGeom[canvas.id];
     if (!g) return;
     const zoom = chartZoom[key];
     const cur0 = zoom ? zoom.t0 : g.fullMin;
@@ -2384,6 +2421,9 @@ for (const key of ["cpu", "mem", "net", "disk"]) {
     if (Math.abs(ev.clientX - startX) > 12) {
       const a = timeAt(startX), b = timeAt(ev.clientX);
       setZoom(Math.min(a, b), Math.max(a, b));
+      if (!isFull) openChartFull(key);
+    } else if (!isFull) {
+      openChartFull(key);
     } else {
       const center = timeAt(ev.clientX);
       const span = (cur1 - cur0) * (ev.shiftKey ? 2 : 0.5);
@@ -2392,7 +2432,7 @@ for (const key of ["cpu", "mem", "net", "disk"]) {
   });
   canvas.addEventListener("wheel", (ev) => {
     ev.preventDefault();
-    const g = chartGeom[key];
+    const g = chartGeom[canvas.id];
     if (!g) return;
     const zoom = chartZoom[key];
     const cur0 = zoom ? zoom.t0 : g.fullMin;
@@ -2403,65 +2443,12 @@ for (const key of ["cpu", "mem", "net", "disk"]) {
   }, { passive: false });
   canvas.addEventListener("dblclick", () => {
     delete chartZoom[key];
-    drawChart(key);
+    redraw();
   });
 }
-
-function stopPerfTimer() {
-  if (state.perfTimer) { clearInterval(state.perfTimer); state.perfTimer = null; }
+for (const key of ["cpu", "mem", "net", "disk"]) {
+  bindChart($(`chart-${key}`), key, false);
 }
-function startPerfTimer() {
-  stopPerfTimer();
-  const ms = Number($("perfInterval").value);
-  if (!ms) return;
-  state.perfTimer = setInterval(() => {
-    if (state.tab === "performance") loadPerformance();
-  }, ms);
-}
-
-$("perfType").addEventListener("change", () => {
-  state.perfEntityUri = "";
-  populatePerfEntities();
-  loadPerformance();
-});
-$("perfEntity").addEventListener("change", () => {
-  state.perfEntityUri = $("perfEntity").value;
-  loadPerformance();
-});
-$("perfRange").addEventListener("change", loadPerformance);
-$("perfInterval").addEventListener("change", startPerfTimer);
-$("perfRefreshBtn").addEventListener("click", loadPerformance);
-window.addEventListener("resize", () => {
-  if (state.tab === "performance") drawAllCharts();
-});
-
-// 已有 session（重新整理頁面）就直接入主畫面；用戶已撳 demo/登入就唔好蓋過
-let userStartedFlow = false;
-$("demoBtn").addEventListener("click", () => { userStartedFlow = true; });
-$("loginForm").addEventListener("submit", () => { userStartedFlow = true; });
-(async () => {
-  try {
-    const session = await apiJson("/api/session");
-    if (session.authenticated && !userStartedFlow) {
-      showDashboard(`${session.username} @ ${session.baseUrl}`
-        + `（接口版本 ${session.apiVersion}）`);
-      $("loadStatus").textContent = "載入資源中…";
-      renderAll();
-      loadSitesAndResources().catch((e) => {
-        if (!userStartedFlow) {
-          $("loadStatus").textContent = `載入失敗：${e.message}`;
-        }
-      });
-      startKeepalive();
-    }
-  } catch (e) {
-    const errBox = $("loginError");
-    errBox.textContent = `恢復登入失敗：${e.message}。請重新登入。`;
-    errBox.hidden = false;
-  }
-})();
-
-
 // ---------- 系統優化建議（唯讀分析，唔郁任何 VM）----------
 function vmNum(vm, keys) {
   const raw = pick(vm, keys);
