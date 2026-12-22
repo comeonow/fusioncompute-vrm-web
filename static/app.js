@@ -2126,7 +2126,13 @@ function demoPerfSeries(rangeMs) {
   };
 }
 
+let perfZoomKey = "";
 async function loadPerformance() {
+  const zk = `${state.perfEntityUri}|${$("perfRange").value}`;
+  if (zk !== perfZoomKey) {
+    perfZoomKey = zk;
+    for (const k of Object.keys(chartZoom)) delete chartZoom[k];
+  }
   if (perfLoading) { perfRerun = true; return; }
   const entity = currentPerfEntity();
   if (!entity || !state.perfEntityUri) {
@@ -2232,6 +2238,8 @@ function formatVal(v, unit) {
   return unit ? `${num} ${unit}` : num;
 }
 
+const chartZoom = {};   // chartKey -> {t0, t1} 放大範圍
+const chartGeom = {};   // chartKey -> {tMin, tMax, padL, iw, w}
 function drawChart(chartKey) {
   const canvas = $(`chart-${chartKey}`);
   const statEl = $(`stat-${chartKey}`);
@@ -2245,7 +2253,13 @@ function drawChart(chartKey) {
   const ctx = canvas.getContext("2d");
   ctx.scale(dpr, dpr);
   ctx.clearRect(0, 0, w, h);
-  const all = seriesList.flatMap((s) => s.points);
+  const zoom = chartZoom[chartKey];
+  const visible = seriesList.map((s) => ({
+    ...s,
+    points: zoom ? s.points.filter((p) => p.t >= zoom.t0 && p.t <= zoom.t1)
+                 : s.points,
+  }));
+  const all = visible.flatMap((s) => s.points);
   if (!all.length) {
     ctx.fillStyle = "#8fa3b5";
     ctx.font = "13px system-ui, sans-serif";
@@ -2256,8 +2270,11 @@ function drawChart(chartKey) {
   }
   const padL = 46, padR = 10, padT = 10, padB = 22;
   const iw = w - padL - padR, ih = h - padT - padB;
-  const tMin = Math.min(...all.map((p) => p.t));
-  const tMax = Math.max(...all.map((p) => p.t));
+  const fullMin = Math.min(...seriesList.flatMap((s) => s.points.map((p) => p.t)));
+  const fullMax = Math.max(...seriesList.flatMap((s) => s.points.map((p) => p.t)));
+  const tMin = zoom ? zoom.t0 : fullMin;
+  const tMax = zoom ? zoom.t1 : fullMax;
+  chartGeom[chartKey] = { fullMin, fullMax, padL, iw, w };
   const isPercent = chartKey === "cpu" || chartKey === "mem";
   const vMax = isPercent ? 100
     : Math.max(...all.map((p) => p.v)) * 1.15 || 1;
@@ -2274,15 +2291,19 @@ function drawChart(chartKey) {
     ctx.fillText(formatVal(v, seriesList[0].unit), padL - 5, yy + 4);
   }
   ctx.textAlign = "center";
-  const timeLabel = (t) => new Date(t).toLocaleTimeString("zh-HK",
-    { hour: "2-digit", minute: "2-digit" });
+  const timeLabel = (t) => (tMax - tMin > 86400000)
+    ? new Date(t).toLocaleDateString("zh-HK", { month: "numeric", day: "numeric" })
+      + " " + new Date(t).toLocaleTimeString("zh-HK",
+        { hour: "2-digit", minute: "2-digit" })
+    : new Date(t).toLocaleTimeString("zh-HK",
+        { hour: "2-digit", minute: "2-digit" });
   ctx.fillText(timeLabel(tMin), padL + 14, h - 6);
   if (tMax > tMin) {
     ctx.fillText(timeLabel((tMin + tMax) / 2), padL + iw / 2, h - 6);
     ctx.fillText(timeLabel(tMax), w - padR - 14, h - 6);
   }
   const colors = ["#4da3ff", "#ffb84d"];
-  seriesList.forEach((series, idx) => {
+  visible.forEach((series, idx) => {
     const color = colors[idx % colors.length];
     if (idx === 0 && series.points.length > 1) {
       ctx.beginPath();
@@ -2309,7 +2330,8 @@ function drawChart(chartKey) {
       }
     }
   });
-  statEl.textContent = seriesList.map((s) => {
+  statEl.textContent = (zoom ? "（已放大，雙擊還原）" : "")
+    + visible.map((s) => {
     const vals = s.points.map((p) => p.v);
     const last = vals[vals.length - 1];
     const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
@@ -2320,6 +2342,69 @@ function drawChart(chartKey) {
 
 function drawAllCharts() {
   for (const key of ["cpu", "mem", "net", "disk"]) drawChart(key);
+}
+
+// 圖表放大縮細：撳一下放大、Shift+撳縮細、拖曳框選放大、
+// 滾輪縮放、雙擊還原全圖
+for (const key of ["cpu", "mem", "net", "disk"]) {
+  const canvas = $(`chart-${key}`);
+  if (!canvas) continue;
+  canvas.style.cursor = "zoom-in";
+  canvas.title = "撳一下放大／Shift+撳縮細／拖曳框選／滾輪縮放／雙擊還原";
+  const timeAt = (clientX) => {
+    const g = chartGeom[key];
+    if (!g) return null;
+    const rect = canvas.getBoundingClientRect();
+    const frac = (clientX - rect.left - g.padL) / g.iw;
+    const zoom = chartZoom[key];
+    const t0 = zoom ? zoom.t0 : g.fullMin;
+    const t1 = zoom ? zoom.t1 : g.fullMax;
+    return t0 + Math.max(0, Math.min(1, frac)) * (t1 - t0);
+  };
+  const setZoom = (t0, t1) => {
+    const g = chartGeom[key];
+    if (!g || !(t1 > t0)) return;
+    t0 = Math.max(g.fullMin, t0);
+    t1 = Math.min(g.fullMax, t1);
+    if (t1 - t0 >= (g.fullMax - g.fullMin) * 0.98) delete chartZoom[key];
+    else chartZoom[key] = { t0, t1 };
+    drawChart(key);
+  };
+  let dragStart = null;
+  canvas.addEventListener("mousedown", (ev) => { dragStart = ev.clientX; });
+  canvas.addEventListener("mouseup", (ev) => {
+    if (dragStart === null) return;
+    const startX = dragStart;
+    dragStart = null;
+    const g = chartGeom[key];
+    if (!g) return;
+    const zoom = chartZoom[key];
+    const cur0 = zoom ? zoom.t0 : g.fullMin;
+    const cur1 = zoom ? zoom.t1 : g.fullMax;
+    if (Math.abs(ev.clientX - startX) > 12) {
+      const a = timeAt(startX), b = timeAt(ev.clientX);
+      setZoom(Math.min(a, b), Math.max(a, b));
+    } else {
+      const center = timeAt(ev.clientX);
+      const span = (cur1 - cur0) * (ev.shiftKey ? 2 : 0.5);
+      setZoom(center - span / 2, center + span / 2);
+    }
+  });
+  canvas.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    const g = chartGeom[key];
+    if (!g) return;
+    const zoom = chartZoom[key];
+    const cur0 = zoom ? zoom.t0 : g.fullMin;
+    const cur1 = zoom ? zoom.t1 : g.fullMax;
+    const center = timeAt(ev.clientX);
+    const span = (cur1 - cur0) * (ev.deltaY < 0 ? 0.7 : 1.4);
+    setZoom(center - span / 2, center + span / 2);
+  }, { passive: false });
+  canvas.addEventListener("dblclick", () => {
+    delete chartZoom[key];
+    drawChart(key);
+  });
 }
 
 function stopPerfTimer() {
