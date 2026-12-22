@@ -11,7 +11,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <header class="topbar">
   <div>
     <h1>FusionCompute VRM 控制台</h1>
-    <p class="subtitle">FusionCompute 8.9 · VRM API（7443）· 1.28 磁碟實際佔用 + 篩選排序</p>
+    <p class="subtitle">FusionCompute 8.9 · VRM API（7443）· 1.29 磁碟實際佔用 + 篩選排序</p>
   </div>
   <div id="sessionBox" class="session-box" hidden>
     <span id="sessionInfo"></span>
@@ -262,6 +262,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
               <option value="3600000" selected>最近 1 小時</option>
               <option value="21600000">最近 6 小時</option>
               <option value="86400000">最近 24 小時</option>
+              <option value="604800000">最近 7 日</option>
+              <option value="2592000000">最近 30 日</option>
             </select>
           </label>
           <label>自動更新

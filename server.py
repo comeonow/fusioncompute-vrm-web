@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FusionCompute VRM 網頁控制台（1.28：requests Session 連線池版）。
+"""FusionCompute VRM 網頁控制台（1.29：requests Session 連線池版）。
 
 依賴：requests（pip install requests）；其餘只用 Python 標準庫。
 架構：瀏覽器 -> 本地後端（127.0.0.1）-> VRM API（https://<VRM>:7443）
@@ -852,7 +852,7 @@ def scheduler_loop():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "FusionComputeVRMWeb/1.28"
+    server_version = "FusionComputeVRMWeb/1.29"
     timeout = 30
 
     def host_allowed(self):
@@ -970,7 +970,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/health":
-            return self.send_json(200, {"ok": True, "app": "fusioncompute-vrm-web", "version": "1.28"})
+            return self.send_json(200, {"ok": True, "app": "fusioncompute-vrm-web", "version": "1.29"})
 
         if path == "/api/session":
             sid, sess = self.get_session()
