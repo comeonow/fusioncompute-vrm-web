@@ -523,3 +523,8 @@ TLS 驗證預設開、`VRM_CA_FILE` 指定 CA、回應大小上限照舊。
 
 性能圖表可以撳一下放大、Shift+撳縮細、拖曳框選放大、
 滾輪縮放、雙擊還原全圖；統計數字跟住顯示範圍。
+
+## 1.32 修復登入錯誤
+
+修復 1.31 誤刪 startPerfTimer/stopPerfTimer 導致登入時
+「Can't find variable: stopPerfTimer」。

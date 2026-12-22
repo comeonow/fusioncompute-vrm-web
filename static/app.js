@@ -2341,6 +2341,17 @@ function drawChart(chartKey, canvasId, statId) {
   }).join("　");
 }
 
+function stopPerfTimer() {
+  if (state.perfTimer) { clearInterval(state.perfTimer); state.perfTimer = null; }
+}
+function startPerfTimer() {
+  stopPerfTimer();
+  const ms = Number($("perfInterval").value);
+  if (!ms) return;
+  state.perfTimer = setInterval(() => {
+    if (state.tab === "performance") loadPerformance();
+  }, ms);
+}
 function drawAllCharts() {
   for (const key of ["cpu", "mem", "net", "disk"]) drawChart(key);
   if (fullChartKey && !$("chartModal").hidden) {
