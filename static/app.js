@@ -560,10 +560,15 @@ async function loadSiteResources() {
       const result = await fn();
       if (seq !== state.loadSeq) return; // 已切去第二個站點，舊結果唔好覆蓋
       state.data[key] = result;
+      // 邊樣到邊樣顯示，唔使等齊先出畫面
+      if (key === "vms") { populateSnapVmSelect(); populateSchedVms(); }
+      if (key === "vms" || key === "hosts") populatePerfEntities();
+      renderAll();
     } catch (e) {
       if (seq !== state.loadSeq) return;
       state.data[key] = null;
       state.errors[key] = e.message;
+      renderAll();
     }
   }));
   if (seq !== state.loadSeq || siteIdAtStart !== state.siteId) return;
@@ -669,10 +674,14 @@ $("loginForm").addEventListener("submit", async (ev) => {
     $("password").value = "";
     resetRuntimeState();
     state.demo = false;
-    await loadSitesAndResources();
     showDashboard(`${session.username} @ ${session.baseUrl}`
       + `（接口版本 ${session.apiVersion}，token 有效期約 `
       + `${Math.round((session.tokenTtlSeconds || 600) / 60)} 分鐘）`);
+    $("loadStatus").textContent = "載入資源中…";
+    renderAll();
+    loadSitesAndResources().catch((e) => {
+      $("loadStatus").textContent = `載入失敗：${e.message}`;
+    });
     startKeepalive();
     if (session.credentialsSaved === "kept-existing") {
       $("loadStatus").textContent =
@@ -2330,10 +2339,15 @@ $("loginForm").addEventListener("submit", () => { userStartedFlow = true; });
   try {
     const session = await apiJson("/api/session");
     if (session.authenticated && !userStartedFlow) {
-      await loadSitesAndResources();
-      if (userStartedFlow) return;
       showDashboard(`${session.username} @ ${session.baseUrl}`
         + `（接口版本 ${session.apiVersion}）`);
+      $("loadStatus").textContent = "載入資源中…";
+      renderAll();
+      loadSitesAndResources().catch((e) => {
+        if (!userStartedFlow) {
+          $("loadStatus").textContent = `載入失敗：${e.message}`;
+        }
+      });
       startKeepalive();
     }
   } catch (e) {
