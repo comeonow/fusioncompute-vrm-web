@@ -2346,7 +2346,9 @@ $("loginForm").addEventListener("submit", () => { userStartedFlow = true; });
 
 // ---------- 系統優化建議（唯讀分析，唔郁任何 VM）----------
 function vmNum(vm, keys) {
-  const n = Number(pick(vm, keys));
+  const raw = pick(vm, keys);
+  if (raw === "") return null; // pick 缺欄位回 ""，Number("") 係 0，唔好當用量 0
+  const n = Number(raw);
   return Number.isFinite(n) ? n : null;
 }
 function vmVcpu(vm) {
@@ -2366,14 +2368,17 @@ function analyzeVms() {
   for (const vm of vms) {
     const name = pick(vm, ["name"]) || vmUriOf(vm);
     const status = String(pick(vm, ["status", "state"]) || "").toLowerCase();
-    const cpu = vmNum(vm, ["cpuUsage", "cpuUsagePercent"]);
-    const mem = vmNum(vm, ["memUsage", "memUsagePercent", "memoryUsage"]);
+    const usage = extractUsage(vm, "vms");
+    const cpu = usage.cpu;
+    const mem = usage.mem;
     const vcpu = vmVcpu(vm);
     const memGB = vmMemGB(vm);
     if (status && status !== "running") {
-      findings.push({ vmObj: vm, vm: name, type: "已停止", level: "中",
+      const stopped = ["stopped", "shutoff", "shutdown"].includes(status);
+      findings.push({ vmObj: vm, vm: name,
+        type: stopped ? "已停止" : "非運行中", level: "中",
         detail: `狀態 ${status}，磁碟仍佔 datastore`,
-        reclaim: "磁碟空間（確認無用後刪除）" });
+        reclaim: stopped ? "磁碟空間（確認無用後刪除）" : "先確認狀態，唔好當已停止處理" });
       continue;
     }
     if (cpu !== null && mem !== null && cpu < 5 && mem < 30) {
@@ -2429,12 +2434,12 @@ function renderOptimize() {
   }
   const gov = snapshotGovernance();
   const vms = rowsOf("vms");
-  const stopped = findings.filter((f) => f.type === "已停止").length;
+  const stopped = findings.filter((f) => f.type === "已停止" || f.type === "非運行中").length;
   const idle = findings.filter((f) => f.type === "疑似閒置").length;
   const over = findings.filter((f) => f.type.includes("超配")).length;
   const cards = [
     ["VM 總數", vms.length], ["疑似閒置", idle], ["超配", over],
-    ["已停止", stopped],
+    ["已停止/非運行中", stopped],
     ["快照總數", gov.loaded ? gov.count : "未載入"],
     ["快照 >90 日", gov.loaded ? gov.over90 : "—"],
   ].map(([label, n]) => `<div class="summary-card"><div class="summary-num">${esc(n)}</div><div class="summary-label">${esc(label)}</div></div>`).join("");
@@ -2449,7 +2454,7 @@ function renderOptimize() {
     <p><button type="button" id="optPeakBtn" class="ghost">全日最高用量確認（24 小時）</button>
     <span id="optPeakStatus" class="hint">${esc(state.optPeakStatus || "")}</span></p>
     <div class="summary">${cards}</div>
-    <h3>閒置 / 超配 / 已停止 VM（${findings.length} 部）</h3>
+    <h3>閒置 / 超配 / 已停止或非運行中 VM（${findings.length} 部）</h3>
     ${findings.length ? `<table><thead><tr><th>VM</th><th>類型</th><th>優先</th><th>依據</th><th>可回收</th></tr></thead><tbody>${rows}</tbody></table>` : "<p class='hint'>冇發現。</p>"}
     <h3>快照治理</h3>
     ${gov.loaded ? `<p class="hint">共 ${gov.count} 個快照，總佔用約 ${(gov.totalMB / 1024).toFixed(1)} GB；
@@ -2507,7 +2512,7 @@ $("exportCsvBtn").addEventListener("click", () => {
 async function confirmDailyPeaks() {
   const btn = $("optPeakBtn");
   const status = $("optPeakStatus");
-  const candidates = analyzeVms().filter((f) => f.type !== "已停止");
+  const candidates = analyzeVms().filter((f) => f.type !== "已停止" && f.type !== "非運行中");
   if (!candidates.length) { status.textContent = "冇候選 VM 需要確認。"; return; }
   btn.disabled = true;
   state.optPeaks = {};
