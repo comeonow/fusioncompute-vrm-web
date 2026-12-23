@@ -5,13 +5,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FusionCompute VRM 控制台</title>
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/style.css?v=1.37.1">
 </head>
 <body>
 <header class="topbar">
   <div>
     <h1>FusionCompute VRM 控制台</h1>
-    <p class="subtitle">FusionCompute 8.9 · VRM API（7443）· 1.35 性能頁修復</p>
+    <p class="subtitle">FusionCompute 8.9 · VRM API（7443）· 1.37.1 性能頁修復</p>
   </div>
   <div id="sessionBox" class="session-box" hidden>
     <span id="sessionInfo"></span>
@@ -46,7 +46,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <label>用戶類型（X-Auth-UserType）
           <select id="userType">
             <option value="2" selected>2 · 接口對接用戶</option>
-            <option value="1">1 · 域用戶（LDAP/AD）</option>
+            <option value="1">1 · 域用戶（LDAP/AD，密碼自動明文傳送）</option>
             <option value="0">0 · 本地用戶</option>
           </select>
         </label>
@@ -133,16 +133,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <span id="snapAllStatus" class="hint" role="status"></span>
           </div>
           <div id="snapAllTableWrap" class="table-wrap"></div>
-          <div id="chartModal" hidden>
-          <div class="chart-modal-head">
-            <span id="chartModalTitle"></span>
-            <span id="stat-full" class="hint"></span>
-            <button id="chartModalClose" type="button" class="ghost">關閉 ✕</button>
-          </div>
-          <canvas id="chart-full" class="chart-full"></canvas>
-          <p class="hint">撳一下放大／Shift+撳縮細／拖曳框選／滾輪縮放／雙擊還原／Esc 關閉</p>
-        </div>
-        <details>
+          <details>
             <summary class="hint">載入方式紀錄（邊個接口成功）</summary>
             <ul id="snapAllAttempts" class="op-log"></ul>
           </details>
@@ -352,7 +343,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
   </div>
 </div>
 
-<script src="/static/app.js"></script>
+<div id="chartModal" hidden>
+          <div class="chart-modal-head">
+            <span id="chartModalTitle"></span>
+            <span id="stat-full" class="hint"></span>
+            <button id="chartModalClose" type="button" class="ghost">關閉 ✕</button>
+          </div>
+          <canvas id="chart-full" class="chart-full"></canvas>
+          <p class="hint">撳一下放大／Shift+撳縮細／拖曳框選／滾輪縮放／雙擊還原／Esc 關閉</p>
+        </div>
+<script src="/static/app.js?v=1.37.1"></script>
 </body>
 </html>
 """

@@ -27,6 +27,9 @@ const state = {
   snapshotsLoadedFor: "",
   opLog: [],
   perfEntityUri: "",
+  optPeaks: null,
+  optPeakStatus: "",
+  loadMainDone: false,
   perfSeries: {},        // chartKey -> [{label, unit, points:[{t,v}]}]
   perfSource: "",
   perfAttempts: [],
@@ -69,6 +72,9 @@ function resetRuntimeState() {
   state.opLog = [];
   $("opLog").innerHTML = "<li>暫時冇操作</li>";
   state.perfEntityUri = "";
+  state.optPeaks = null;
+  state.optPeakStatus = "";
+  state.loadMainDone = false;
   state.perfSeries = {};
   // 清走上一手嘅性能下拉同圖表，唔好新登入仲顯示舊對象/舊曲線
   const pe = $("perfEntity");
@@ -966,6 +972,7 @@ $("copyRawBtn").addEventListener("click", async () => {
 $("tabs").addEventListener("click", (ev) => {
   const btn = ev.target.closest("button[data-tab]");
   if (!btn) return;
+  if (!$("chartModal").hidden) closeChartFull();
   state.tab = btn.dataset.tab;
   $("searchInput").value = "";
   state.statusFilter = "";
@@ -2387,6 +2394,7 @@ function openChartFull(key) {
   fullChartKey = key;
   $("chartModalTitle").textContent = CHART_TITLES[key] || key;
   $("chartModal").hidden = false;
+  $("chartModal").style.display = "flex";
   const full = $("chart-full");
   const fresh = full.cloneNode(false);
   full.replaceWith(fresh);
@@ -2395,10 +2403,12 @@ function openChartFull(key) {
 }
 function closeChartFull() {
   $("chartModal").hidden = true;
+  $("chartModal").style.display = "none";
   if (fullChartKey) drawChart(fullChartKey);
   fullChartKey = null;
 }
-$("chartModalClose").addEventListener("click", closeChartFull);
+const chartModalCloseBtn = $("chartModalClose");
+if (chartModalCloseBtn) chartModalCloseBtn.addEventListener("click", closeChartFull);
 document.addEventListener("keydown", (ev) => {
   if (ev.key === "Escape" && !$("chartModal").hidden) closeChartFull();
 });

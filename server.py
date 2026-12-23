@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FusionCompute VRM 網頁控制台（1.35）。
+"""FusionCompute VRM 網頁控制台（1.37.1）。
 
 依賴：requests（pip install requests）；其餘只用 Python 標準庫。
 架構：瀏覽器 -> 本地後端（127.0.0.1）-> VRM API（https://<VRM>:7443）
@@ -852,7 +852,7 @@ def scheduler_loop():
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "FusionComputeVRMWeb/1.35"
+    server_version = "FusionComputeVRMWeb/1.37.1"
     timeout = 30
 
     def host_allowed(self):
@@ -970,7 +970,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/health":
-            return self.send_json(200, {"ok": True, "app": "fusioncompute-vrm-web", "version": "1.35"})
+            return self.send_json(200, {"ok": True, "app": "fusioncompute-vrm-web", "version": "1.37.1"})
 
         if path == "/api/session":
             sid, sess = self.get_session()
@@ -1404,6 +1404,10 @@ class Handler(BaseHTTPRequestHandler):
             "X-Auth-User": username,
             "X-Auth-UserType": user_type,
         }
+        # 域用戶（LDAP/AD）：VRM 要攞明文去 AD 做 bind 驗證，
+        # SHA-256 hash 俾 AD 係驗唔到嘅，會永遠話密碼錯。
+        if user_type == "1":
+            password_mode = "plain"
         if password_mode == "sha256":
             headers["X-Auth-Key"] = hashlib.sha256(password.encode("utf-8")).hexdigest()
             headers["X-ENCRYPT-ALGORITHM"] = "0"
